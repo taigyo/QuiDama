@@ -12,7 +12,11 @@ let roomCode = "";
 let openMode = false;
 let lastError = "";
 
-function apiBase() { return ($("#apiInput") ? $("#apiInput").value.trim() : localStorage.getItem("mb_api") || "").replace(/\/$/, ""); }
+function apiBase() {
+  const v = ($("#apiInput") ? $("#apiInput").value.trim() : localStorage.getItem("mb_api") || "").replace(/\/$/, "");
+  // 未入力なら同オリジン（フロントとAPIが1つのWorkerで動く統合構成が既定）
+  return v || (location.protocol.startsWith("http") ? location.origin : "");
+}
 // 単位の表示：自由記述オンのときは一切付けない。オフの数値問題だけ付ける
 function unitSuf() {
   if (!view || !view.question) return "";
@@ -29,7 +33,7 @@ function renderEntry(errorMsg) {
     <p class="story">嵐で船を失った3人が流れ着いた無人島。浜辺に届くボトルの手紙には、虫食いの問題が書かれている。<br>
     <span class="hand">「一番点数の高い者が、島から帰れる」</span></p>
     <div class="row"><label>名前：<input type="text" id="nameInput" value="${esc(myName)}" maxlength="12" placeholder="名前"></label></div>
-    <div class="row"><label>WorkerのURL：<input type="text" id="apiInput" size="42" value="${esc(localStorage.getItem("mb_api") || "")}" placeholder="https://mushikui-bluff-api.xxx.workers.dev"></label></div>
+    <div class="row"><label>WorkerのURL：<input type="text" id="apiInput" size="42" value="${esc(localStorage.getItem("mb_api") || (location.protocol.startsWith("http") ? location.origin : ""))}" placeholder="https://quidama.xxx.workers.dev"></label></div>
     <hr style="border-color:rgba(34,48,58,.35)">
     <div class="row"><label>見える文字量：
       <select id="settingSel"><option>おまかせ</option><option>よく見える</option><option>見えにくい</option></select></label>
@@ -71,7 +75,7 @@ let retryCount = 0;
 function savedSeat() { try { return JSON.parse(localStorage.getItem("mb_seat") || "null"); } catch { return null; } }
 function connect(code) {
   roomCode = code;
-  const base = (localStorage.getItem("mb_api") || "").replace(/\/$/, "");
+  const base = (localStorage.getItem("mb_api") || "").replace(/\/$/, "") || location.origin;
   const seat = savedSeat();
   const token = seat && seat.code === code ? seat.token : null;
   const sock = new WebSocket(base.replace(/^http/, "ws") + "/api/rooms/" + code + "/ws");

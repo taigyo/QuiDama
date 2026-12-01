@@ -1,6 +1,11 @@
-name = "mushikui-bluff-api"
+name = "quidama"
 main = "src/index.js"
 compatibility_date = "2025-01-01"
+
+# フロント（../public）を同じ Worker から配信する（1 Worker 統合構成）
+[assets]
+directory = "../public"
+binding = "ASSETS"
 
 [durable_objects]
 bindings = [
@@ -10,4 +15,4 @@ bindings = [
 # SQLite バックエンドの Durable Objects を使うためのマイグレーション
 [[migrations]]
 tag = "v1"
-new_sqlite_classes = ["GameRoom"]
+new_sqlite_classes = [ "GameRoom" ]

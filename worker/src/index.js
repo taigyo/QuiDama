@@ -315,6 +315,8 @@ export default {
       const stub = env.ROOMS.get(env.ROOMS.idFromName(m[1]));
       return stub.fetch(request);
     }
+    // API以外は静的アセット（フロント）として配信する
+    if (env.ASSETS) return env.ASSETS.fetch(request);
     return new Response("not found", { status: 404, headers: CORS });
   },
 };
