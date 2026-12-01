@@ -77,7 +77,6 @@ body.qphase h1 { font-size:19px; margin:2px 0 0; }
 .letter.damage-decay { clip-path:polygon(0 2%, 3% 0, 97% 1%, 100% 5%, 99% 93%, 96% 100%, 5% 99%, 0 95%); }
 .letter-inner { position:relative; z-index:1; }
 .letter .qhead { font-size:14px; margin-bottom:4px; }
-.letter.with-bottle .qhead { padding-right:100px; } /* ボトル画像にタイマーが隠れないように */
 .letter .qhead .diff { font-family:"Kaisei Decol", serif; color:var(--stamp); margin-left:8px; }
 .letter .qhead .dmg { margin-left:8px; color:var(--mold); font-family:"Yuji Syuku", cursive; }
 .letter .qtext {
@@ -85,6 +84,9 @@ body.qphase h1 { font-size:19px; margin:2px 0 0; }
   word-break:break-all;
 }
 .qtext .h { color:var(--ink); background:rgba(34,48,58,.16); cursor:pointer; }
+.qtext .h:hover { background:rgba(178,58,30,.4); }
+.qtext.noitems .h { cursor:default; }
+.qtext.noitems .h:hover { background:rgba(34,48,58,.16); }
 .qtext .opened { color:var(--stamp); font-weight:600; }
 .qtext .faint { color:rgba(34,48,58,.32); }
 .letter.damage-mold .qtext .h { color:var(--mold); background:rgba(102,113,63,.25); }
@@ -163,10 +165,42 @@ td, th { padding:3px 6px; border-bottom:1px dashed rgba(34,48,58,.4); text-align
 .story { font-size:16px; line-height:1.9; }
 .story .hand { font-size:19px; }
 
-/* 制限時間：残り秒数＋細いバー（タイマー要素だけを差分更新する） */
-.timer { float:right; color:var(--sea); font-size:13px; font-family:"Yuji Syuku", cursive; }
+/* 制限時間：画面上部に大きな秒数＋太いバー（タイマー要素だけを差分更新する） */
+#timerbar {
+  background:var(--paper2); padding:8px 16px; margin-bottom:12px;
+  transform:rotate(.3deg);
+  box-shadow:3px 4px 0 rgba(0,0,0,.3);
+  border:1px solid rgba(34,48,58,.25);
+  display:flex; align-items:center; gap:16px;
+}
+#timerbar[hidden] { display:none; }
+.timer-num { font-family:"Kaisei Decol", serif; font-size:36px; font-weight:700; color:var(--ink); line-height:1; min-width:92px; }
+.timer-num small { font-size:15px; margin-left:2px; }
+#timerbar.low .timer-num { color:var(--stamp); animation:tblink 1s steps(2, start) infinite; }
+@keyframes tblink { 50% { opacity:.4; } }
 .tbar { height:4px; background:rgba(34,48,58,.15); margin:2px 0 6px; }
-.tbar-fill { height:100%; width:0%; background:var(--sea); transition:width .25s linear; }
+.tbar.big { height:12px; flex:1; margin:0; background:rgba(34,48,58,.18); }
+.tbar-fill { height:100%; width:0%; background:var(--ink); transition:width .25s linear; }
+#timerbar.low .tbar-fill { background:var(--stamp); }
+
+/* ステーク表示：朱のバッジで「×N」だけ */
+.stake-badge {
+  display:inline-block; font-family:"Kaisei Decol", serif; font-weight:700; font-size:24px;
+  color:var(--paper); background:var(--stamp); padding:2px 16px 3px; border-radius:20px;
+  transform:rotate(-2deg); box-shadow:2px 3px 0 rgba(0,0,0,.25);
+}
+.snap-line { display:flex; gap:10px; align-items:center; justify-content:center; margin-top:10px; flex-wrap:wrap; }
+.snap-chip { font-family:"Yuji Syuku", cursive; font-size:16px; display:inline-flex; align-items:center; gap:4px; }
+.mini-stamp {
+  display:inline-block; font-family:"Kaisei Decol", serif; color:var(--stamp);
+  border:2px double var(--stamp); border-radius:50%; width:21px; height:21px; line-height:18px;
+  text-align:center; font-size:12px; transform:rotate(-8deg);
+}
+/* 文字あけ残り：小さなドット */
+.items-row { display:flex; align-items:center; gap:5px; margin:8px 0; }
+.items-label { font-size:12px; color:rgba(34,48,58,.72); margin-right:2px; }
+.dot { width:11px; height:11px; border-radius:50%; border:2px solid var(--sea); display:inline-block; }
+.dot.on { background:var(--sea); }
 
 /* スナップトグル：朱印「賭」を押す感触 */
 .snap-toggle {
@@ -188,22 +222,17 @@ td, th { padding:3px 6px; border-bottom:1px dashed rgba(34,48,58,.4); text-align
   font-family:"Kaisei Decol", serif; font-size:36px; font-weight:700;
   color:var(--stamp); line-height:1.25; margin:2px 0;
 }
+/* 発表画面は幅を絞り、左＝選択肢＋作者／右＝選んだ人の2カラム */
+.reveal-wrap { max-width:640px; margin:0 auto; }
 .reveal-opts { margin:6px 0 4px; }
-.ropt { padding:9px 4px 8px; border-bottom:1px dashed rgba(34,48,58,.4); }
-.ropt-top { display:flex; justify-content:space-between; align-items:baseline; gap:12px; flex-wrap:wrap; }
+.ropt { display:flex; justify-content:space-between; gap:16px; padding:9px 4px 8px; border-bottom:1px dashed rgba(34,48,58,.4); }
 .ropt-text { font-size:19px; }
 .ropt.truth .ropt-text { font-weight:700; color:var(--stamp); }
-.ropt-who { font-family:"Yuji Syuku", cursive; font-size:16px; color:var(--sea); white-space:nowrap; }
+.ropt-who { font-family:"Yuji Syuku", cursive; font-size:15px; color:var(--sea); margin-top:2px; }
 .ropt.truth .ropt-who { color:var(--stamp); }
-.ropt-voters { font-size:13px; color:rgba(34,48,58,.75); margin-top:2px; }
-.reveal-scores { margin-top:14px; border-top:2px solid rgba(34,48,58,.35); padding-top:8px; }
-.rscore { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:5px 0; border-bottom:1px dashed rgba(34,48,58,.3); }
-.rscore .rname { font-family:"Yuji Syuku", cursive; font-size:17px; min-width:96px; }
-.chip {
-  font-family:"Kaisei Decol", serif; font-size:14px; padding:1px 9px;
-  border:2px solid rgba(34,48,58,.45); border-radius:12px; color:rgba(34,48,58,.7);
-  transform:rotate(-.5deg);
+.ropt-right { display:flex; flex-wrap:wrap; gap:4px; justify-content:flex-end; align-content:flex-start; max-width:46%; text-align:right; }
+.voter-chip {
+  font-family:"Yuji Syuku", cursive; font-size:14px; white-space:nowrap;
+  border:1px dashed rgba(34,48,58,.55); border-radius:12px; padding:0 8px;
 }
-.chip.plus { color:var(--sea); border-color:var(--sea); }
-.chip.minus { color:var(--stamp); border-color:var(--stamp); transform:rotate(.6deg); }
-.chip.total { font-size:17px; font-weight:700; margin-left:auto; }
+.voter-none { font-size:12px; color:rgba(34,48,58,.6); }

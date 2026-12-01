@@ -222,11 +222,13 @@ function setSnap(cur, idx, on) {
   if (!on && i >= 0) cur.snaps.splice(i, 1);
 }
 // 得点計算（試作の computeDeltas と同一）
+// ステーク（その問題の点の大きさ）＝ スナップ人数＋1。スナップ0人なら大きさ1で
+// マイナスなし。スナップが1人以上いれば、不正解・嘘不発にも −ステークが付く。
 // options: [{text, author, truth}]。truth=true の嘘（正解と一致した嘘）を選んだ
 // 投票者は正解扱いになり、その嘘の作者には騙し得点は入らず不発ペナルティもない。
 function computeDeltas(playerCount, options, votes, snapCount) {
   const N = snapCount;
-  const unit = N === 0 ? 1 : N;
+  const unit = N + 1;
   const deltas = Array(playerCount).fill(0);
   const detail = [];
   const isTruth = (o) => !!o && (o.truth !== undefined ? o.truth : o.author === -1);
@@ -234,7 +236,7 @@ function computeDeltas(playerCount, options, votes, snapCount) {
     const opt = options[votes[p]];
     const correct = isTruth(opt);
     let d = 0;
-    if (correct) d += unit; else if (N >= 1) d -= N;
+    if (correct) d += unit; else if (N >= 1) d -= unit;
     detail.push({ player: p, correct, voteDelta: d });
     deltas[p] += d;
   }
@@ -248,7 +250,7 @@ function computeDeltas(playerCount, options, votes, snapCount) {
     let d = 0;
     if (myIsTruth) d = 0;
     else if (pickers > 0) d += unit * pickers;
-    else if (N >= 1) d -= N;
+    else if (N >= 1) d -= unit;
     detail[p].liePickers = pickers;
     detail[p].lieDelta = d;
     detail[p].lieIsTruth = myIsTruth;
@@ -671,6 +673,7 @@ export class GameRoom {
         damage: cur.damage, damageLabel: DAMAGE_LABEL[cur.damage],
         text: cur.chars.map((ch, i) => (cur.hidden.includes(i) && !opened.has(i)) ? "■" : ch).join(""),
         hiddenPos: cur.hidden.filter(i => !opened.has(i)),
+        openedPos: [...opened],
         faintPos: [...faintSet].filter(i => !opened.has(i)),
       };
       view.myLie = cur.lies[idx] ?? null;

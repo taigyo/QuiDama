@@ -9,7 +9,6 @@ let ws = null;
 let view = null;
 let myName = localStorage.getItem("mb_name") || "";
 let roomCode = "";
-let openMode = false;
 let lastError = "";
 let lastRenderKey = null;
 let forceNextRender = false;
@@ -23,7 +22,6 @@ function unitSuf() {
   if (!view || !view.question) return "";
   return (view.question.answerType === "number" && !view.freeText) ? (view.question.unit || "") : "";
 }
-const fmtDelta = (d) => (d > 0 ? "+" + d : d < 0 ? String(d) : "±0");
 
 function renderEntry(errorMsg) {
   document.body.classList.remove("qphase");
@@ -36,11 +34,7 @@ function renderEntry(errorMsg) {
     <span class="hand">「一番点数の高い者が、島から帰れる」</span></p>
     <div class="row"><label>名前：<input type="text" id="nameInput" value="${esc(myName)}" maxlength="12" placeholder="名前"></label></div>
     <hr style="border-color:rgba(34,48,58,.35)">
-    <div class="row"><label>見える文字量：
-      <select id="settingSel"><option>おまかせ</option><option>よく見える</option><option>見えにくい</option></select></label>
-      <label>自由記述：
-      <select id="freeTextSel"><option value="on" selected>オン</option><option value="off">オフ</option></select></label>
-      <button id="createBtn">部屋を作る</button></div>
+    <div class="row"><button id="createBtn">部屋を作る</button></div>
     <div class="row"><label>部屋コード：<input type="text" id="codeInput" class="code" maxlength="4" placeholder="ABCD"></label>
       <button class="sub" id="joinBtn">部屋に入る</button></div>
     ${savedSeat() ? `<div class="row"><button class="sub" id="rejoinBtn">前回の部屋（${esc(savedSeat().code)}）に戻る</button></div>` : ""}
@@ -52,7 +46,7 @@ function renderEntry(errorMsg) {
     const name = $("#nameInput").value.trim(); if (!name) return renderEntry("名前を入れてください");
     myName = name; localStorage.setItem("mb_name", name);
     try {
-      const res = await fetch(apiBase() + "/api/rooms", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ setting: $("#settingSel").value, freeText: $("#freeTextSel").value === "on" }) });
+      const res = await fetch(apiBase() + "/api/rooms", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
       const data = await res.json();
       connect(data.code);
     } catch (e) { renderEntry("部屋を作れませんでした。時間をおいてもう一度。"); }
@@ -108,14 +102,14 @@ const send = (obj) => ws && ws.readyState === 1 && ws.send(JSON.stringify(obj));
 /* ---------- 再描画の抑制：表示が変わらない state では全体を描き直さない ---------- */
 function renderKeyOf(v) {
   return JSON.stringify([
-    v.phase, v.qIndex, v.you, v.isHost, openMode, lastError,
+    v.phase, v.qIndex, v.you, v.isHost, lastError,
     v.players.map(p => p.name + ":" + p.score).join(","),
     v.setting, v.freeText, v.totalQ, v.mix, v.itemPerQuestion, v.itemsLeft,
     v.myLie, v.mySnap, v.myVote,
-    v.snapCount, (v.snappers || []).join(","),
+    v.snapCount,
     v.options ? v.options.map(o => o.text + (o.mine ? "!" : "")).join("|") : "",
-    v.question ? v.question.text + "/" + (v.question.hiddenPos || []).join(".") : "",
-    v.reveal ? v.reveal.answerText + JSON.stringify(v.reveal.deltas) : "",
+    v.question ? v.question.text + "/" + (v.question.hiddenPos || []).join(".") + "/" + (v.question.openedPos || []).join(".") : "",
+    v.reveal ? v.reveal.answerText + JSON.stringify(v.reveal.deltas) + "/" + (v.reveal.snappers || []).join(",") : "",
     v.ranking ? v.ranking.map(p => p.name + p.score).join(",") : "",
     v.lastDeltas ? v.lastDeltas.join(",") : "",
   ]);
@@ -154,17 +148,16 @@ function renderWithPreserve() {
   }
   window.scrollTo(0, sy);
 }
-/* 制限時間：250msごとにタイマー要素だけを更新する（全体再描画はしない） */
+/* 制限時間：画面上部のバーに大きな秒数＋太いバー。250msごとにこの要素だけを更新する */
 setInterval(() => {
-  const t = $("#timerText"), f = $("#timerFill");
-  if (!t && !f) return;
-  if (!view || !view.phaseEndsAt) { if (t) t.textContent = ""; if (f) f.style.width = "0%"; return; }
+  const bar = $("#timerbar"), t = $("#timerText"), f = $("#timerFill");
+  if (!bar) return;
+  if (!view || !view.phaseEndsAt) { bar.hidden = true; return; }
+  bar.hidden = false;
   const left = Math.max(0, view.phaseEndsAt - Date.now());
-  if (t) t.textContent = "残り " + Math.ceil(left / 1000) + " 秒";
-  if (f) {
-    f.style.width = (phaseDurationMs ? Math.max(0, Math.min(100, left / phaseDurationMs * 100)) : 0) + "%";
-    f.style.background = left <= 10000 ? "#b23a1e" : "#175263";
-  }
+  if (t) t.textContent = Math.ceil(left / 1000);
+  if (f) f.style.width = (phaseDurationMs ? Math.max(0, Math.min(100, left / phaseDurationMs * 100)) : 0) + "%";
+  bar.classList.toggle("low", left <= 10000);
 }, 250);
 
 function renderScores() {
@@ -175,28 +168,68 @@ function renderScores() {
       <span><span class="pt">${p.score}</span> 点 <span class="delta">${view.lastDeltas ? (view.lastDeltas[i] > 0 ? '<span class="plus">+' + view.lastDeltas[i] + "</span>" : view.lastDeltas[i] < 0 ? '<span class="minus">' + view.lastDeltas[i] + "</span>" : "±0") : ""}</span></span>
     </div>`).join("");
 }
-/* ボトルレター：問題文は独立した手紙として提示する。opts.bottle でボトルの導入を付ける */
+/* ボトルレター：問題文は独立した手紙として提示する。opts.bottle でボトルの導入を付ける。
+   文字は1文字ずつ span にし、隠れ文字は直接クリックで開けられるようにする */
 function letterHTML(opts = {}) {
   const q = view.question;
   const faintSet = new Set(q.faintPos || []);
+  const hiddenSet = new Set(q.hiddenPos || []);
+  const openedSet = new Set(q.openedPos || []);
   const body = [...q.text].map((ch, i) => {
-    if (ch === "■") return `<span class="h" data-pos="${q.hiddenPos.includes(i) ? i : ""}">${ch}</span>`;
-    if (faintSet.has(i)) return `<span class="faint">${esc(ch)}</span>`;
-    return esc(ch);
+    if (hiddenSet.has(i)) return `<span class="h" data-i="${i}" data-pos="${i}">■</span>`;
+    if (openedSet.has(i)) return `<span class="opened" data-i="${i}">${esc(ch)}</span>`;
+    if (faintSet.has(i)) return `<span class="faint" data-i="${i}">${esc(ch)}</span>`;
+    return `<span data-i="${i}">${esc(ch)}</span>`;
   }).join("");
   return `<div class="letter-wrap">
     ${opts.bottle ? '<img class="bottle-img" src="assets/bottle.webp" alt="">' : ""}
-    <div class="letter damage-${q.damage}${opts.bottle ? " with-bottle" : ""}" style="--tilt:${tiltFor(view.qIndex)}deg">
+    <div class="letter damage-${q.damage}" style="--tilt:${tiltFor(view.qIndex)}deg">
       <div class="letter-inner">
         <div class="qhead">第 ${view.qIndex + 1} 問 / ${view.totalQ}<span class="diff">${q.diff}</span>
         <span class="dmg">損傷：${q.damageLabel}</span>
-        <span class="note">隠し ${Math.round(q.rate * 100)}%</span><span class="timer" id="timerText"></span></div>
-        <div class="tbar"><div class="tbar-fill" id="timerFill"></div></div>
-        <div class="qtext">${body}</div>
+        <span class="note">隠し ${Math.round(q.rate * 100)}%</span></div>
+        <div class="qtext${(view.itemsLeft ?? 0) <= 0 ? " noitems" : ""}">${body}</div>
       </div>
       <div class="stains stain-${q.damage}"></div>
     </div>
   </div>`;
+}
+/* 問題レターはその問題の間は作り直さない：初回だけ #letterSlot に構築し、
+   以降は開けた文字だけを差分で書き換える（他人の送信でチラつかせない） */
+let letterMountQ = -1;
+function mountLetter() {
+  const slot = $("#letterSlot");
+  if (!slot || !view.question) return;
+  if (letterMountQ !== view.qIndex) {
+    slot.innerHTML = letterHTML({ bottle: view.phase === "lie" });
+    letterMountQ = view.qIndex;
+    const qt = slot.querySelector(".qtext");
+    if (qt) qt.addEventListener("click", (ev) => {
+      const el = ev.target.closest(".h");
+      if (!el || !view || !view.question) return;
+      const pos = Number(el.dataset.pos);
+      if ((view.itemsLeft ?? 0) > 0 && view.question.hiddenPos.includes(pos)) send({ type: "openChar", pos });
+    });
+  } else {
+    syncLetter(slot);
+  }
+}
+function syncLetter(slot) {
+  const q = view.question;
+  if (!q) return;
+  const chars = [...q.text];
+  const hiddenSet = new Set(q.hiddenPos || []);
+  const openedSet = new Set(q.openedPos || []);
+  slot.querySelectorAll(".qtext span[data-i]").forEach(sp => {
+    const i = Number(sp.dataset.i);
+    if (hiddenSet.has(i)) {
+      if (!sp.classList.contains("h")) { sp.className = "h"; sp.textContent = "■"; sp.dataset.pos = i; }
+    } else if (openedSet.has(i)) {
+      if (!sp.classList.contains("opened")) { sp.className = "opened"; sp.textContent = chars[i]; }
+    }
+  });
+  const qt = slot.querySelector(".qtext");
+  if (qt) qt.classList.toggle("noitems", (view.itemsLeft ?? 0) <= 0);
 }
 /* 発表用レター：損傷が晴れて全文が出る */
 function revealLetterHTML() {
@@ -210,19 +243,24 @@ function revealLetterHTML() {
     </div>
   </div>`;
 }
-function bindOpen() {
-  if (!openMode || !view.question) return;
-  document.querySelectorAll(".qtext .h").forEach(el => {
-    el.onclick = () => { const pos = el.dataset.pos; if (pos !== "") { send({ type: "openChar", pos: Number(pos) }); openMode = false; } };
-  });
-}
-function itemRow() {
+/* 文字あけの残りは小さなドットで示す（開ける操作は ■ の直接クリック） */
+function itemsDotsHTML() {
+  const total = view.itemPerQuestion ?? 0;
+  if (total <= 0) return "";
   const left = view.itemsLeft ?? 0;
-  return `<div class="row"><button class="sub" id="itemBtn" ${left <= 0 ? "disabled" : ""}>文字あけ（あと${left}）${openMode ? "：開けたい ■ をクリック" : ""}</button></div>`;
+  let dots = "";
+  for (let i = 0; i < total; i++) dots += `<span class="dot ${i < left ? "on" : ""}"></span>`;
+  return `<div class="items-row"><span class="items-label">文字あけ</span>${dots}</div>`;
 }
-function bindItem() { const b = $("#itemBtn"); if (b) b.onclick = () => { openMode = !openMode; forceNextRender = true; renderWithPreserve(); lastRenderKey = renderKeyOf(view); }; }
 function tiltFor(i) { return (((i * 37) % 5) - 2) * 0.6; }
 
+/* 嘘・投票フェーズの土台：レター置き場と操作パネルを用意し、レターは問題ごとに1回だけ構築する */
+function mountQuestionFrame() {
+  const m = $("#main");
+  if (!$("#letterSlot")) { m.innerHTML = `<div id="letterSlot"></div><div id="panel"></div>`; letterMountQ = -1; }
+  mountLetter();
+  return $("#panel");
+}
 function settingsSummary() {
   return `見える文字量「${esc(view.setting)}」／自由記述 ${view.freeText ? "オン" : "オフ"}／問題数 ${view.totalQ}問／難易度 ${esc(view.mix)}／文字あけ 1問${view.itemPerQuestion}回`;
 }
@@ -257,8 +295,8 @@ function render() {
     const done = view.myLie !== null && view.myLie !== undefined;
     const word = view.question.answerType === "word";
     const freeInput = word || view.freeText;
-    m.innerHTML = `${letterHTML({ bottle: true })}
-    <div class="paper" style="--tilt:${tiltFor(view.qIndex)}deg">
+    const panel = mountQuestionFrame();
+    panel.innerHTML = `<div class="paper" style="--tilt:${tiltFor(view.qIndex)}deg">
       <span class="phase-tag">嘘作り</span>
       <p class="note">${word ? "嘘の言葉を1つ書く。" : freeInput ? "嘘を1つ書く。" : "嘘の数字を書く（単位：" + view.question.unit + "）。"}<span id="lieCount">送信 ${view.lieCount} / 3 人</span></p>
       <div class="row">${freeInput
@@ -267,24 +305,22 @@ function render() {
       <button id="lieBtn" ${done ? "disabled" : ""}>${done ? "送信済み" : "嘘を送信"}</button></div>
       <div class="row"><button id="snapToggle" class="snap-toggle ${view.mySnap ? "on" : ""}" ${done ? "disabled" : ""} aria-label="スナップ">賭</button>
       <span class="note">${done ? (view.mySnap ? "スナップして送信した" : "スナップなしで送信した") : view.mySnap ? "スナップ：賭ける（送信で確定）" : "スナップ：押すと賭ける"}</span></div>
-      ${done ? `<p class="note">あなたの嘘：${esc(view.myLie)}${unitSuf()}</p>` : ""}${err}${itemRow()}</div>`;
+      ${done ? `<p class="note">あなたの嘘：${esc(view.myLie)}${unitSuf()}</p>` : ""}${err}${itemsDotsHTML()}</div>`;
     if (!done) {
       $("#lieBtn").onclick = () => send({ type: "lie", value: $("#lieInput").value, snap: !!view.mySnap });
       $("#snapToggle").onclick = () => send({ type: "snap", on: !view.mySnap });
     }
-    bindItem(); bindOpen();
     return;
   }
   if (view.phase === "vote") {
-    m.innerHTML = `${letterHTML()}
-    <div class="paper" style="--tilt:${tiltFor(view.qIndex)}deg">
+    const panel = mountQuestionFrame();
+    panel.innerHTML = `<div class="paper" style="--tilt:${tiltFor(view.qIndex)}deg">
       <span class="phase-tag">投票</span>
-      <p class="note">スナップ：${view.snapCount ? view.snappers.join("、") + `（${view.snapCount} 点の大きさ）` : "なし（通常点）"}</p>
+      <p><span class="stake-badge">×${(view.snapCount || 0) + 1}</span></p>
       <p>本物はどれ？</p>
       ${view.options.map((o, i) => `<button class="opt" data-i="${i}" style="--rot:${(((i * 37) % 5) - 2) * 0.9}deg" ${o.mine ? "disabled" : ""}>${esc(o.text)}${unitSuf()}${o.mine ? "（あなたの嘘）" : ""}</button>`).join("")}
-      ${err}${itemRow()}</div>`;
-    m.querySelectorAll(".opt").forEach(b => { b.onclick = () => send({ type: "vote", option: Number(b.dataset.i) }); });
-    bindItem(); bindOpen();
+      ${err}${itemsDotsHTML()}</div>`;
+    panel.querySelectorAll(".opt").forEach(b => { b.onclick = () => send({ type: "vote", option: Number(b.dataset.i) }); });
     return;
   }
   if (view.phase === "reveal") {
@@ -293,30 +329,22 @@ function render() {
     const name = (o) => o.author === -1 ? "正解" : o.truth ? `正解（${esc(view.players[o.author].name)} の嘘）` : esc(view.players[o.author].name) + " の嘘";
     const pname = (i) => esc(view.players[i].name);
     const rSuf = view.freeText ? "" : r.unit;
-    m.innerHTML = `${revealLetterHTML()}
+    m.innerHTML = `<div class="reveal-wrap">${revealLetterHTML()}
     <div class="paper" style="--tilt:${tiltFor(view.qIndex)}deg">
       <span class="phase-tag">発表</span>
       <div class="reveal-answer">
         <span class="stamp seikai">正解</span>
         <div class="reveal-ans">${esc(r.answerText)}${rSuf}</div>
         ${truthCount > 1 ? `<div class="hand">正解が${truthCount}つあった</div>` : ""}
-        <p class="note">スナップ ${r.snapCount} 人${r.snappers.length ? "（" + r.snappers.join("、") + "）" : ""}${r.snapCount ? ` ― この問題は ${r.snapCount} 点の大きさ` : ""}</p>
+        <div class="snap-line"><span class="stake-badge">×${r.snapCount + 1}</span>${r.snappers.map(n => `<span class="snap-chip">${esc(n)}<span class="mini-stamp">賭</span></span>`).join("")}</div>
       </div>
       <div class="reveal-opts">
       ${r.options.map(o => `<div class="ropt ${o.truth ? "truth" : ""}">
-        <div class="ropt-top"><span class="ropt-text">${esc(o.text)}${rSuf}</span><span class="ropt-who">${name(o)}</span></div>
-        <div class="ropt-voters">${o.voters.length ? "選んだ人：" + o.voters.map(pname).join("、") : "誰も選ばず"}</div>
+        <div class="ropt-left"><div class="ropt-text">${esc(o.text)}${rSuf}</div><div class="ropt-who">${name(o)}</div></div>
+        <div class="ropt-right">${o.voters.length ? o.voters.map(p => `<span class="voter-chip">${pname(p)}</span>`).join("") : '<span class="voter-none">誰も選ばず</span>'}</div>
       </div>`).join("")}
       </div>
-      <div class="reveal-scores">
-      ${r.detail.map(d => `<div class="rscore">
-        <span class="rname">${pname(d.player)}</span>
-        <span class="chip ${d.voteDelta > 0 ? "plus" : d.voteDelta < 0 ? "minus" : "zero"}">${d.correct ? "正解" : "不正解"} ${fmtDelta(d.voteDelta)}</span>
-        <span class="chip ${d.lieDelta > 0 ? "plus" : d.lieDelta < 0 ? "minus" : "zero"}">${d.lieIsTruth ? "正解と同じ嘘" : d.liePickers > 0 ? `嘘が${d.liePickers}人に刺さった ${fmtDelta(d.lieDelta)}` : `嘘は不発 ${fmtDelta(d.lieDelta)}`}</span>
-        <span class="chip total ${r.deltas[d.player] > 0 ? "plus" : r.deltas[d.player] < 0 ? "minus" : "zero"}">${fmtDelta(r.deltas[d.player])}</span>
-      </div>`).join("")}
-      </div>
-      ${view.isHost ? `<div class="row"><button id="nextBtn">${view.qIndex + 1 >= view.totalQ ? "結果を見る" : "次の問題へ"}</button></div>` : "<p class='note'>ホストが次へ進めるのを待っています…</p>"}${err}</div>`;
+      ${view.isHost ? `<div class="row"><button id="nextBtn">${view.qIndex + 1 >= view.totalQ ? "結果を見る" : "次の問題へ"}</button></div>` : "<p class='note'>ホストが次へ進めるのを待っています…</p>"}${err}</div></div>`;
     const b = $("#nextBtn"); if (b) b.onclick = () => send({ type: "next" });
     return;
   }
