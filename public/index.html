@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>クイズで騙して脱出だ｜オンライン版</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Kaisei+Decol:wght@500;700&family=Shippori+Mincho:wght@400;600&family=Yuji+Syuku&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg id="chart" viewBox="0 0 800 600" preserveAspectRatio="none" aria-hidden="true">
+  <g fill="none" stroke="#7fa8a0" stroke-width="1.4">
+    <path d="M-20,90 C150,60 260,130 420,95 S700,60 830,100"/>
+    <path d="M-20,150 C170,120 300,190 460,150 S720,120 830,160"/>
+    <path d="M-20,480 C140,450 280,520 450,480 S700,450 830,500"/>
+    <path d="M-20,540 C160,510 300,580 470,540 S720,510 830,560"/>
+    <path d="M120,-20 C100,150 170,300 130,620"/>
+    <path d="M690,-20 C710,160 650,320 690,620"/>
+  </g>
+  <g fill="#f2e7c9" opacity=".5"><text x="640" y="120" font-size="26" font-family="serif">×</text></g>
+</svg>
+<div id="app">
+  <h1>クイズで騙して脱出だ <small>オンライン版：3人専用・部屋コード制</small></h1>
+  <p class="subtitle">一番点数の高い人が、島から帰れる。</p>
+  <div id="scores"></div>
+  <div id="main"></div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

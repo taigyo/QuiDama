@@ -1,0 +1,13 @@
+name = "mushikui-bluff-api"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+[durable_objects]
+bindings = [
+  { name = "ROOMS", class_name = "GameRoom" }
+]
+
+# SQLite バックエンドの Durable Objects を使うためのマイグレーション
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["GameRoom"]

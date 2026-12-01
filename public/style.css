@@ -1,0 +1,163 @@
+/* むしくいブラフ（仮）オンライン版クライアント用スタイル
+   DESIGN_UI.md「漂着レターと海図のデスク」準拠。6色まで。 */
+:root {
+  --paper:#f2e7c9; --paper2:#e3d3a4; --ink:#22303a;
+  --sea:#175263; --shallow:#7fa8a0; --stamp:#b23a1e; --mold:#66713f;
+}
+* { box-sizing: border-box; }
+body {
+  margin:0; background:var(--sea); color:var(--ink);
+  font-family:"Shippori Mincho", serif;
+}
+#chart { position:fixed; inset:0; pointer-events:none; opacity:.28; z-index:0; }
+#app { position:relative; z-index:1; max-width:820px; margin:0 auto; padding:10px 16px 10px; }
+h1 { font-family:"Kaisei Decol", serif; font-size:30px; margin:6px 0 2px; color:var(--paper); text-shadow:2px 2px 0 rgba(0,0,0,.25); }
+h1 small { font-size:13px; font-family:"Shippori Mincho", serif; color:var(--shallow); }
+.subtitle { color:var(--paper); opacity:.85; font-size:13px; margin:0 0 10px; }
+/* 問題フェーズでは周囲のUIを最小化し、レターを主役にする */
+body.qphase #scores, body.qphase .subtitle { display:none; }
+body.qphase h1 { font-size:19px; margin:2px 0 0; }
+
+/* 航海日誌：表ではなく手書きの書き足し */
+#scores {
+  background:var(--paper2); padding:8px 16px 6px; margin-bottom:12px;
+  transform:rotate(-.4deg);
+  box-shadow:3px 4px 0 rgba(0,0,0,.3);
+  border:1px solid rgba(34,48,58,.25);
+}
+#scores .log-title { font-family:"Yuji Syuku", cursive; font-size:15px; color:var(--sea); border-bottom:1px dashed rgba(23,82,99,.5); padding-bottom:2px; margin-bottom:4px; }
+.log-line { font-family:"Yuji Syuku", cursive; font-size:18px; line-height:1.35; display:flex; justify-content:space-between; gap:8px; }
+.log-line .pt { font-family:"Kaisei Decol", serif; font-weight:700; font-size:22px; }
+.log-line.me { color:var(--sea); }
+.log-line .delta { font-size:15px; min-width:44px; text-align:right; }
+.plus { color:var(--sea); } .minus { color:var(--stamp); }
+
+#main { min-height:360px; }
+.paper {
+  background:var(--paper);
+  background-image:url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="140" height="140"><filter id="n"><feTurbulence type="fractalNoise" baseFrequency="0.8" numOctaves="2"/><feColorMatrix values="0 0 0 0 0.25 0 0 0 0 0.2 0 0 0 0 0.12 0 0 0 0.04 0"/></filter><rect width="140" height="140" filter="url(%23n)"/></svg>');
+  padding:12px 22px 12px; margin:6px 4px;
+  transform:rotate(var(--tilt, 0deg));
+  box-shadow:5px 6px 0 rgba(0,0,0,.35);
+  border:1px solid rgba(34,48,58,.2);
+  animation:bottleIn .9s cubic-bezier(.2,.9,.3,1.05);
+}
+@keyframes bottleIn {
+  0% { transform:translateY(46px) rotate(var(--tilt, 0deg)) rotate(2.5deg); opacity:0; }
+  60% { transform:translateY(-4px) rotate(var(--tilt, 0deg)); opacity:1; }
+  100% { transform:translateY(0) rotate(var(--tilt, 0deg)); opacity:1; }
+}
+.hero-img {
+  width:100%; height:auto; display:block; margin:2px 0 12px;
+  transform:rotate(-.5deg); box-shadow:4px 5px 0 rgba(0,0,0,.3);
+  border:1px solid rgba(34,48,58,.3);
+}
+.phase-tag {
+  display:inline-block; font-family:"Kaisei Decol", serif; font-size:15px; color:var(--sea);
+  border-bottom:2px solid var(--sea); padding-bottom:1px; margin-bottom:6px;
+}
+
+/* ===== ボトルレター：問題文は独立した「手紙」として提示する ===== */
+.letter-wrap { position:relative; margin:16px 2px 14px; }
+.letter {
+  position:relative; overflow:hidden;
+  background-image:linear-gradient(rgba(242,231,201,.52), rgba(242,231,201,.52)), url('assets/paper.webp');
+  background-size:cover; background-position:center;
+  background-color:var(--paper);
+  padding:28px 34px 24px;
+  transform:rotate(var(--tilt, 0deg));
+  box-shadow:6px 8px 0 rgba(0,0,0,.35);
+  border:1px solid rgba(93,58,30,.35);
+  animation:letterIn .8s cubic-bezier(.2,.9,.3,1.02);
+}
+@keyframes letterIn {
+  0% { transform:rotate(var(--tilt, 0deg)) scale(.95) translateY(16px); opacity:.2; }
+  100% { transform:rotate(var(--tilt, 0deg)) scale(1) translateY(0); opacity:1; }
+}
+.letter.damage-decay { clip-path:polygon(0 2%, 3% 0, 97% 1%, 100% 5%, 99% 93%, 96% 100%, 5% 99%, 0 95%); }
+.letter-inner { position:relative; z-index:1; }
+.letter .qhead { font-size:14px; margin-bottom:4px; }
+.letter .qhead .diff { font-family:"Kaisei Decol", serif; color:var(--stamp); margin-left:8px; }
+.letter .qhead .dmg { margin-left:8px; color:var(--mold); font-family:"Yuji Syuku", cursive; }
+.letter .qtext {
+  font-size:20px; line-height:1.85; letter-spacing:.03em; padding:8px 2px 4px; margin:4px 0;
+  word-break:break-all;
+}
+.qtext .h { color:var(--ink); background:rgba(34,48,58,.16); cursor:pointer; }
+.qtext .opened { color:var(--stamp); font-weight:600; }
+.qtext .faint { color:rgba(34,48,58,.32); }
+.letter.damage-mold .qtext .h { color:var(--mold); background:rgba(102,113,63,.25); }
+.letter.damage-wet .qtext .h { color:transparent; text-shadow:0 0 7px rgba(34,48,58,.75); background:rgba(23,82,99,.16); }
+.letter.damage-decay .qtext .h { background:rgba(120,72,30,.3); color:#5d3a1e; }
+/* 汚れのオーバーレイ：シミ・斑点・破れを紙の上に重ねる */
+.stains { position:absolute; inset:0; pointer-events:none; z-index:2; mix-blend-mode:multiply; opacity:.45; }
+.stain-mold { background:
+  radial-gradient(circle at 12% 20%, rgba(102,113,63,.5) 0 14px, transparent 30px),
+  radial-gradient(circle at 85% 75%, rgba(102,113,63,.45) 0 20px, transparent 42px),
+  radial-gradient(circle at 65% 10%, rgba(90,80,40,.35) 0 10px, transparent 24px),
+  radial-gradient(circle at 30% 85%, rgba(102,113,63,.4) 0 16px, transparent 34px),
+  radial-gradient(circle at 50% 55%, rgba(80,70,35,.25) 0 8px, transparent 18px); }
+.stain-wet { background:
+  radial-gradient(circle at 78% 18%, transparent 0 34px, rgba(122,90,40,.4) 39px, transparent 48px),
+  radial-gradient(circle at 15% 80%, transparent 0 26px, rgba(122,90,40,.35) 31px, transparent 40px),
+  radial-gradient(ellipse at 50% 115%, rgba(23,82,99,.2) 0 55%, transparent 78%); }
+.stain-fade { background:
+  linear-gradient(105deg, rgba(146,110,40,.28), rgba(146,110,40,.06) 40%, rgba(120,85,30,.24) 75%, rgba(146,110,40,.12)),
+  radial-gradient(ellipse at 85% 0%, rgba(120,85,30,.22) 0 40%, transparent 70%); }
+.stain-decay { background:
+  radial-gradient(circle at 68% 42%, rgba(46,32,21,.85) 0 13px, rgba(93,58,30,.55) 18px, transparent 25px),
+  radial-gradient(circle at 22% 68%, rgba(46,32,21,.8) 0 9px, rgba(93,58,30,.5) 14px, transparent 20px),
+  radial-gradient(circle at 45% 12%, rgba(93,58,30,.35) 0 6px, transparent 12px); }
+/* ボトルが流れ着き、レターが広がる導入 */
+.bottle-img {
+  position:absolute; width:118px; right:2px; top:-44px; z-index:3;
+  transform:rotate(-12deg); pointer-events:none;
+  filter:drop-shadow(3px 5px 3px rgba(0,0,0,.35));
+  animation:bottleFloat 1.9s ease forwards;
+}
+@keyframes bottleFloat {
+  0% { opacity:0; transform:translateY(36px) rotate(-22deg); }
+  25% { opacity:1; }
+  70% { opacity:1; transform:translateY(0) rotate(-11deg); }
+  100% { opacity:0; transform:translateY(-16px) rotate(-7deg); }
+}
+
+button {
+  font-family:"Kaisei Decol", serif; background:var(--sea); color:var(--paper);
+  border:none; padding:10px 20px; font-size:16px; cursor:pointer;
+  box-shadow:3px 3px 0 rgba(0,0,0,.3);
+}
+button:active { transform:translate(2px, 2px); box-shadow:1px 1px 0 rgba(0,0,0,.3); }
+button.sub { background:var(--paper2); color:var(--ink); box-shadow:2px 2px 0 rgba(0,0,0,.25); }
+button:disabled { opacity:.45; cursor:default; }
+button.snap-on { background:var(--stamp); }
+input[type=number], input[type=text] {
+  font-size:17px; padding:9px 4px; border:none; border-bottom:2px solid var(--ink);
+  background:transparent; color:var(--ink); width:230px; font-family:"Yuji Syuku", cursive;
+}
+input:focus { outline:none; border-bottom-color:var(--stamp); }
+input.code { width:130px; text-transform:uppercase; letter-spacing:.2em; }
+select { font-size:15px; padding:8px; background:var(--paper); color:var(--ink); border:1px solid var(--ink); font-family:"Shippori Mincho", serif; }
+.row { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin:8px 0; }
+.opt {
+  display:block; width:100%; text-align:left; margin:6px 0; padding:9px 16px;
+  background:var(--paper2); color:var(--ink); font-family:"Shippori Mincho", serif; font-weight:400;
+  box-shadow:2px 3px 0 rgba(0,0,0,.25);
+  transform:rotate(var(--rot, 0deg));
+}
+.opt:disabled { opacity:.55; }
+.note { color:rgba(34,48,58,.72); font-size:13px; }
+.hand { font-family:"Yuji Syuku", cursive; font-size:17px; }
+.err { color:var(--stamp); font-size:13px; min-height:18px; }
+table { width:100%; border-collapse:collapse; font-size:14px; }
+td, th { padding:3px 6px; border-bottom:1px dashed rgba(34,48,58,.4); text-align:left; }
+.stamp {
+  display:inline-block; font-family:"Kaisei Decol", serif; color:var(--stamp);
+  border:3px double var(--stamp); border-radius:50%; width:52px; height:52px; line-height:46px;
+  text-align:center; font-size:24px; transform:rotate(-8deg); opacity:.92; vertical-align:middle;
+}
+.stamp.big { width:96px; height:96px; line-height:90px; font-size:42px; border-width:4px; transform:rotate(6deg); }
+.winner { font-size:26px; text-align:center; margin:18px 0; font-family:"Kaisei Decol", serif; }
+.roomcode { font-family:"Kaisei Decol", serif; font-size:30px; letter-spacing:.3em; color:var(--stamp); }
+.story { font-size:16px; line-height:1.9; }
+.story .hand { font-size:19px; }
