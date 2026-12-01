@@ -77,6 +77,7 @@ body.qphase h1 { font-size:19px; margin:2px 0 0; }
 .letter.damage-decay { clip-path:polygon(0 2%, 3% 0, 97% 1%, 100% 5%, 99% 93%, 96% 100%, 5% 99%, 0 95%); }
 .letter-inner { position:relative; z-index:1; }
 .letter .qhead { font-size:14px; margin-bottom:4px; }
+.letter.with-bottle .qhead { padding-right:100px; } /* ボトル画像にタイマーが隠れないように */
 .letter .qhead .diff { font-family:"Kaisei Decol", serif; color:var(--stamp); margin-left:8px; }
 .letter .qhead .dmg { margin-left:8px; color:var(--mold); font-family:"Yuji Syuku", cursive; }
 .letter .qtext {
@@ -161,3 +162,48 @@ td, th { padding:3px 6px; border-bottom:1px dashed rgba(34,48,58,.4); text-align
 .roomcode { font-family:"Kaisei Decol", serif; font-size:30px; letter-spacing:.3em; color:var(--stamp); }
 .story { font-size:16px; line-height:1.9; }
 .story .hand { font-size:19px; }
+
+/* 制限時間：残り秒数＋細いバー（タイマー要素だけを差分更新する） */
+.timer { float:right; color:var(--sea); font-size:13px; font-family:"Yuji Syuku", cursive; }
+.tbar { height:4px; background:rgba(34,48,58,.15); margin:2px 0 6px; }
+.tbar-fill { height:100%; width:0%; background:var(--sea); transition:width .25s linear; }
+
+/* スナップトグル：朱印「賭」を押す感触 */
+.snap-toggle {
+  width:54px; height:54px; border-radius:50%; flex:none;
+  border:3px double var(--stamp); background:transparent; color:var(--stamp);
+  font-family:"Kaisei Decol", serif; font-size:24px; line-height:1; padding:0;
+  transform:rotate(-8deg); box-shadow:none; cursor:pointer;
+}
+.snap-toggle.on { background:var(--stamp); color:var(--paper); transform:rotate(5deg); }
+.snap-toggle:disabled { opacity:.45; cursor:default; }
+
+/* ===== 発表画面：正解を主役に、選択肢と得点を読みやすく ===== */
+.reveal-answer { text-align:center; margin:8px 0 14px; position:relative; }
+.reveal-answer .seikai {
+  width:64px; height:64px; line-height:58px; font-size:19px; border-width:3px;
+  transform:rotate(-7deg); margin-bottom:2px;
+}
+.reveal-ans {
+  font-family:"Kaisei Decol", serif; font-size:36px; font-weight:700;
+  color:var(--stamp); line-height:1.25; margin:2px 0;
+}
+.reveal-opts { margin:6px 0 4px; }
+.ropt { padding:9px 4px 8px; border-bottom:1px dashed rgba(34,48,58,.4); }
+.ropt-top { display:flex; justify-content:space-between; align-items:baseline; gap:12px; flex-wrap:wrap; }
+.ropt-text { font-size:19px; }
+.ropt.truth .ropt-text { font-weight:700; color:var(--stamp); }
+.ropt-who { font-family:"Yuji Syuku", cursive; font-size:16px; color:var(--sea); white-space:nowrap; }
+.ropt.truth .ropt-who { color:var(--stamp); }
+.ropt-voters { font-size:13px; color:rgba(34,48,58,.75); margin-top:2px; }
+.reveal-scores { margin-top:14px; border-top:2px solid rgba(34,48,58,.35); padding-top:8px; }
+.rscore { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:5px 0; border-bottom:1px dashed rgba(34,48,58,.3); }
+.rscore .rname { font-family:"Yuji Syuku", cursive; font-size:17px; min-width:96px; }
+.chip {
+  font-family:"Kaisei Decol", serif; font-size:14px; padding:1px 9px;
+  border:2px solid rgba(34,48,58,.45); border-radius:12px; color:rgba(34,48,58,.7);
+  transform:rotate(-.5deg);
+}
+.chip.plus { color:var(--sea); border-color:var(--sea); }
+.chip.minus { color:var(--stamp); border-color:var(--stamp); transform:rotate(.6deg); }
+.chip.total { font-size:17px; font-weight:700; margin-left:auto; }

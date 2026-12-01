@@ -22,9 +22,7 @@ function ensureBank() {
 }
 
 const CONFIG = {
-  questionsPerMatch: { easy: 2, normal: 4, hard: 2 },
-  phaseSeconds: { lie: 60, snap: 10, vote: 30 },
-  itemsPerMatch: 2,
+  phaseSeconds: { lie: 60, vote: 30 }, // スナップは嘘フェーズに統合（独立フェーズ廃止）
   hideTiers: [0.5, 0.7, 0.9],
   hideWeights: {
     "おまかせ": [5, 3, 2],
@@ -32,8 +30,34 @@ const CONFIG = {
     "見えにくい": [0, 5, 5],
   },
   maxPlayers: 3,
-  maxNumberPerMatch: 2, // 1試合の数値問題の上限（単語6問以上を保証）
+  // 対戦設定（ロビーでホストが変更可）
+  totalQChoices: [4, 8, 12],
+  defaultTotalQ: 8,
+  mixes: { // 難易度配分（易・普通・難の比率）
+    "やさしい": { easy: 0.50, normal: 0.35, hard: 0.15 },
+    "ふつう": { easy: 0.25, normal: 0.50, hard: 0.25 },
+    "難しい": { easy: 0.15, normal: 0.35, hard: 0.50 },
+  },
+  defaultMix: "ふつう",
+  itemChoices: [0, 1, 2, 3, 5], // 文字あけ（1問あたり）
+  defaultItemPerQuestion: 3,
 };
+// 問題数と難易度配分から各難易度の問数を出す（最大剰余法）
+function mixCounts(totalQ, mix) {
+  const m = CONFIG.mixes[mix] || CONFIG.mixes[CONFIG.defaultMix];
+  return largestRemainder(totalQ, [m.easy, m.normal, m.hard]);
+}
+function largestRemainder(total, weights) {
+  const sum = weights.reduce((s, w) => s + w, 0);
+  const raw = weights.map(w => total * w / sum);
+  const base = raw.map(Math.floor);
+  let rem = total - base.reduce((s, v) => s + v, 0);
+  const order = raw.map((r, i) => [r - Math.floor(r), i]).sort((a, b) => b[0] - a[0]);
+  for (let k = 0; k < order.length && rem > 0; k++, rem--) base[order[k][1]]++;
+  return base;
+}
+// 数値問題の上限は問題数の1/4（切り上げ）：4問→1、8問→2、12問→3
+function maxNumberFor(totalQ) { return Math.ceil(totalQ / 4); }
 const DIFF_LABEL = { easy: "易", normal: "普通", hard: "難" };
 const DAMAGES = ["mold", "wet", "fade", "decay"];
 const DAMAGE_LABEL = { mold: "カビ", wet: "濡れ", fade: "退色", decay: "劣化" };
@@ -192,6 +216,11 @@ function autoLie(q, taken) {
   while (taken.has(fmtNum(v)) || v === ans) v++;
   return fmtNum(v);
 }
+function setSnap(cur, idx, on) {
+  const i = cur.snaps.indexOf(idx);
+  if (on && i < 0) cur.snaps.push(idx);
+  if (!on && i >= 0) cur.snaps.splice(i, 1);
+}
 // 得点計算（試作の computeDeltas と同一）
 // options: [{text, author, truth}]。truth=true の嘘（正解と一致した嘘）を選んだ
 // 投票者は正解扱いになり、その嘘の作者には騙し得点は入らず不発ペナルティもない。
@@ -227,59 +256,76 @@ function computeDeltas(playerCount, options, votes, snapCount) {
   }
   return { deltas, detail };
 }
-// 出題：難易度 易2・普通4・難2 を維持しつつ、数値問題は最大2問（単語6問以上）。
-// 割当パターンは [易単語, 易数値, 普通単語, 普通数値, 難単語, 難数値]（試作と同一）。
-const TYPE_PATTERNS = [
-  [2, 0, 3, 1, 1, 1], [1, 1, 4, 0, 1, 1], [2, 0, 4, 0, 0, 2],
-  [1, 1, 3, 1, 2, 0], [2, 0, 2, 2, 2, 0], [0, 2, 4, 0, 2, 0],
-  [2, 0, 3, 1, 2, 0], [1, 1, 4, 0, 2, 0], [2, 0, 4, 0, 2, 0],
-];
-function selectQuestions(pool) {
-  const diffs = Object.keys(CONFIG.questionsPerMatch);
+// 出題：難易度配分（mix）と問題数に従い、数値問題は上限（問題数の1/4）まで。
+// カテゴリ分散：同一カテゴリは1試合に最大2問まで。未使用カテゴリ→1回使用→
+// それでも足りない場合のみ上限緩和、の順で貪欲に選ぶ（試作と同一ロジック）。
+function takeWithCatCap(bucket, n, catCount, used) {
+  const out = [];
+  for (const cap of [1, 2, Infinity]) {
+    for (const q of bucket) {
+      if (out.length >= n) break;
+      if (used.has(q)) continue;
+      if ((catCount[q.cat] || 0) < cap) {
+        used.add(q); catCount[q.cat] = (catCount[q.cat] || 0) + 1; out.push(q);
+      }
+    }
+    if (out.length >= n) break;
+  }
+  return out;
+}
+function selectQuestions(pool, totalQ = CONFIG.defaultTotalQ, mix = CONFIG.defaultMix) {
+  const diffs = ["easy", "normal", "hard"];
+  const counts = mixCounts(totalQ, mix);
+  const perDiff = { easy: counts[0], normal: counts[1], hard: counts[2] };
   const byDT = {};
   for (const d of diffs) {
     const sub = pool.filter(q => normDiff(q.diff) === d);
     byDT[d] = { word: shuffle(sub.filter(isWord)), number: shuffle(sub.filter(q => !isWord(q))) };
   }
-  const total = diffs.reduce((s, d) => s + CONFIG.questionsPerMatch[d], 0);
-  const maxNum = Math.min(CONFIG.maxNumberPerMatch, total);
+  const maxNum = maxNumberFor(totalQ);
+  // 数値の総数：上限いっぱいが基本、たまに減らす（従来パターンの分布に寄せる）
+  let targetNum = maxNum;
+  if (Math.random() < 0.25) targetNum -= 1;
+  if (Math.random() < 0.10) targetNum -= 1;
+  targetNum = Math.max(0, Math.min(targetNum, totalQ));
+  // 数値配分は在庫連動：単語が不足する難易度には数値を必須配分し、残りを比例配分
+  const minNums = diffs.map(d => Math.max(0, perDiff[d] - Math.min(byDT[d].word.length, perDiff[d])));
+  const extraArr = largestRemainder(Math.max(0, targetNum - minNums.reduce((s, v) => s + v, 0)), diffs.map(d => perDiff[d]));
+  const numAlloc = {};
+  diffs.forEach((d, i) => { numAlloc[d] = Math.min(minNums[i] + extraArr[i], byDT[d].number.length, perDiff[d]); });
+  const catCount = {};
+  const used = new Set();
   const chosen = [];
-  const usable = TYPE_PATTERNS.filter(p =>
-    diffs.every((d, i) => byDT[d].word.length >= p[i * 2] && byDT[d].number.length >= p[i * 2 + 1]));
-  if (usable.length) {
-    const p = pick(usable);
-    diffs.forEach((d, i) => {
-      chosen.push(...byDT[d].word.splice(0, p[i * 2]));
-      chosen.push(...byDT[d].number.splice(0, p[i * 2 + 1]));
-    });
-  } else {
-    let numUsed = 0;
-    for (const d of diffs) {
-      let need = CONFIG.questionsPerMatch[d];
-      const w = byDT[d].word.splice(0, need);
-      chosen.push(...w); need -= w.length;
-      const nTake = Math.min(need, maxNum - numUsed, byDT[d].number.length);
-      chosen.push(...byDT[d].number.splice(0, nTake)); numUsed += nTake; need -= nTake;
-      if (need > 0) {
-        for (const od of diffs) {
-          if (need <= 0) break;
-          const extra = byDT[od].word.splice(0, need);
-          chosen.push(...extra); need -= extra.length;
-        }
+  for (const d of diffs) {
+    const need = perDiff[d];
+    const nums = takeWithCatCap(byDT[d].number, Math.min(numAlloc[d], need), catCount, used);
+    const words = takeWithCatCap(byDT[d].word, need - nums.length, catCount, used);
+    let got = nums.length + words.length;
+    chosen.push(...nums, ...words);
+    if (got < need) { // 自分の難易度で足りなければ他難易度の単語→数値の順で借りる
+      for (const od of diffs) {
+        if (got >= need) break;
+        const extra = takeWithCatCap(byDT[od].word, need - got, catCount, used);
+        chosen.push(...extra); got += extra.length;
+      }
+      for (const od of diffs) {
+        if (got >= need) break;
+        const extra = takeWithCatCap(byDT[od].number, need - got, catCount, used);
+        chosen.push(...extra); got += extra.length;
       }
     }
   }
-  if (chosen.length < total) {
-    const rest = shuffle(pool.filter(q => !chosen.includes(q)));
-    chosen.push(...rest.slice(0, total - chosen.length));
+  if (chosen.length < totalQ) { // 最終不足分は残りから（クォータより完走を優先）
+    chosen.push(...takeWithCatCap(shuffle(pool.slice()), totalQ - chosen.length, catCount, used));
   }
-  let final = shuffle(chosen).slice(0, total);
+  let final = shuffle(chosen).slice(0, totalQ);
+  // 安全策：数値が上限を超えたら、未選出の単語と入れ替える
   let guard = 0;
   while (final.filter(q => !isWord(q)).length > maxNum && guard++ < 20) {
     const numIdx = final.findIndex(q => !isWord(q));
-    const rep = pool.find(q => isWord(q) && !final.includes(q));
+    const rep = pool.find(q => isWord(q) && !used.has(q));
     if (numIdx < 0 || !rep) break;
-    final[numIdx] = rep;
+    used.add(rep); final[numIdx] = rep;
   }
   return final;
 }
@@ -292,20 +338,41 @@ function newRoomCode() {
   return s;
 }
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET,POST,OPTIONS", "Access-Control-Allow-Headers": "Content-Type" };
+// 対戦設定の検証：不正な値は現行値（fallback）に倒す
+function sanitizeSettings(src, cur) {
+  const s = { ...cur };
+  if (CONFIG.hideWeights[src.setting]) s.setting = src.setting;
+  if (typeof src.freeText === "boolean") s.freeText = src.freeText;
+  if (CONFIG.totalQChoices.includes(Number(src.totalQ))) s.totalQ = Number(src.totalQ);
+  if (CONFIG.mixes[src.mix]) s.mix = src.mix;
+  if (CONFIG.itemChoices.includes(Number(src.itemPerQuestion))) s.itemPerQuestion = Number(src.itemPerQuestion);
+  return s;
+}
+function defaultSettings() {
+  return { setting: "おまかせ", freeText: true, totalQ: CONFIG.defaultTotalQ, mix: CONFIG.defaultMix, itemPerQuestion: CONFIG.defaultItemPerQuestion };
+}
+function newGame(body = {}) {
+  const st = sanitizeSettings(body, defaultSettings());
+  return {
+    phase: "lobby", ...st,
+    players: [], // {name, score, token}
+    questions: [], qIndex: 0, cur: null, lastDeltas: null, phaseEndsAt: null,
+  };
+}
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (request.method === "OPTIONS") return new Response(null, { headers: CORS });
 
-    // 部屋作成: POST /api/rooms {setting, freeText} -> {code}
+    // 部屋作成: POST /api/rooms {setting, freeText, totalQ, mix, itemPerQuestion} -> {code}
+    // 対戦設定はここでは初期値。確定はロビーでホストが settings で変更する。
     if (url.pathname === "/api/rooms" && request.method === "POST") {
       const body = await request.json().catch(() => ({}));
-      const setting = CONFIG.hideWeights[body.setting] ? body.setting : "おまかせ";
-      const freeText = body.freeText !== false; // 自由記述：既定オン
+      const init = sanitizeSettings(body, {});
       const code = newRoomCode();
       const stub = env.ROOMS.get(env.ROOMS.idFromName(code));
-      await stub.fetch("https://do/create", { method: "POST", body: JSON.stringify({ setting, freeText }) });
+      await stub.fetch("https://do/create", { method: "POST", body: JSON.stringify(init) });
       return Response.json({ code }, { headers: CORS });
     }
 
@@ -338,12 +405,7 @@ export class GameRoom {
     if (url.pathname === "/create") {
       const body = await request.json().catch(() => ({}));
       if (!this.game) {
-        this.game = {
-          phase: "lobby", setting: body.setting || "おまかせ",
-          freeText: body.freeText !== false, // 自由記述：既定オン
-          players: [], // {name, score, itemsLeft}
-          questions: [], qIndex: 0, cur: null, lastDeltas: null,
-        };
+        this.game = newGame(body);
         await this.save();
       }
       return Response.json({ ok: true });
@@ -351,7 +413,7 @@ export class GameRoom {
     if (url.pathname.endsWith("/ws")) {
       if (request.headers.get("Upgrade") !== "websocket") return new Response("expected websocket", { status: 426 });
       if (!this.game) { // 作成APIを経由せず直接コードで入ってきた場合も部屋を用意する
-        this.game = { phase: "lobby", setting: "おまかせ", freeText: true, players: [], questions: [], qIndex: 0, cur: null, lastDeltas: null };
+        this.game = newGame();
         await this.save();
       }
       const pair = new WebSocketPair();
@@ -400,7 +462,7 @@ export class GameRoom {
       if (g.players.length >= CONFIG.maxPlayers) { this.sendTo(ws, { type: "error", message: "満員です（3人専用）" }); return; }
       const name = String(msg.name || "名無し").slice(0, 12);
       const token = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, "0")).join("");
-      g.players.push({ name, score: 0, itemsLeft: CONFIG.itemsPerMatch, token });
+      g.players.push({ name, score: 0, token });
       const idx = g.players.length - 1;
       ws.serializeAttachment({ idx });
       this.sendTo(ws, { type: "joined", token });
@@ -413,6 +475,12 @@ export class GameRoom {
     const cur = g.cur;
 
     switch (msg.type) {
+      case "settings": {
+        // 対戦設定はロビー中にホストだけが変更できる
+        if (!isHost || g.phase !== "lobby") return;
+        Object.assign(g, sanitizeSettings(msg, g));
+        break;
+      }
       case "start": {
         if (!isHost || g.phase !== "lobby" || g.players.length !== CONFIG.maxPlayers) return;
         this.startMatch();
@@ -445,14 +513,15 @@ export class GameRoom {
           }
         }
         cur.lies[idx] = lieText;
+        // スナップは嘘と一緒に確定できる（lie の snap フィールド）
+        if (typeof msg.snap === "boolean") setSnap(cur, idx, msg.snap);
         if (Object.keys(cur.lies).length >= CONFIG.maxPlayers) { await this.finishLiePhase(); return; }
         break;
       }
       case "snap": {
-        if (g.phase !== "snap" || !cur) return;
-        cur.snapDecided[idx] = true;
-        if (msg.on) cur.snaps.push(idx); else cur.snaps = cur.snaps.filter(p => p !== idx);
-        if (Object.keys(cur.snapDecided).length >= CONFIG.maxPlayers) { await this.finishSnapPhase(); return; }
+        // 嘘フェーズ中のスナップ切り替え（自分の嘘を送信する前だけ変更可）
+        if (g.phase !== "lie" || !cur || cur.lies[idx] !== undefined) return;
+        setSnap(cur, idx, !!msg.on);
         break;
       }
       case "vote": {
@@ -464,12 +533,11 @@ export class GameRoom {
         break;
       }
       case "openChar": {
-        if (!cur || !["lie", "snap", "vote"].includes(g.phase)) return;
-        const player = g.players[idx];
+        // 文字あけは1問につき設定回数まで（問題ごとにリセット）
+        if (!cur || !["lie", "vote"].includes(g.phase)) return;
         const pos = Number(msg.pos);
-        if (player.itemsLeft > 0 && cur.hidden.includes(pos) && !cur.opened[idx].includes(pos)) {
+        if (cur.opened[idx].length < g.itemPerQuestion && cur.hidden.includes(pos) && !cur.opened[idx].includes(pos)) {
           cur.opened[idx].push(pos);
-          player.itemsLeft--;
         }
         break;
       }
@@ -492,22 +560,27 @@ export class GameRoom {
   /* ----- フェーズ進行（alarm = タイムアウト処理） ----- */
   async setPhaseTimer() {
     const sec = CONFIG.phaseSeconds[this.game.phase];
-    if (sec) await this.state.storage.setAlarm(Date.now() + sec * 1000);
-    else await this.state.storage.deleteAlarm();
+    if (sec) {
+      const at = Date.now() + sec * 1000;
+      this.game.phaseEndsAt = at; // クライアントの残り時間表示用
+      await this.state.storage.setAlarm(at);
+    } else {
+      this.game.phaseEndsAt = null;
+      await this.state.storage.deleteAlarm();
+    }
   }
   async alarm() {
     const g = this.game;
     if (!g) return;
     await ensureBank();
     if (g.phase === "lie") await this.finishLiePhase();
-    else if (g.phase === "snap") await this.finishSnapPhase();
     else if (g.phase === "vote") await this.finishVotePhase();
   }
 
   startMatch() {
     const g = this.game;
-    for (const p of g.players) { p.score = 0; p.itemsLeft = CONFIG.itemsPerMatch; }
-    g.questions = selectQuestions(QUESTIONS);
+    for (const p of g.players) { p.score = 0; }
+    g.questions = selectQuestions(QUESTIONS, g.totalQ, g.mix);
     g.qIndex = 0;
     this.startQuestion();
   }
@@ -520,7 +593,7 @@ export class GameRoom {
     g.cur = {
       q, rate, damage, chars: red.chars, hidden: red.hidden, faint: red.faint,
       opened: g.players.map(() => []),
-      lies: {}, snaps: [], snapDecided: {}, votes: {}, options: null, result: null,
+      lies: {}, snaps: [], votes: {}, options: null, result: null,
     };
     g.phase = "lie";
     g.lastDeltas = null;
@@ -531,15 +604,12 @@ export class GameRoom {
     if (!cur || g.phase !== "lie") return;
     const taken = new Set([cur.q.answerText, ...Object.values(cur.lies)]);
     for (let p = 0; p < CONFIG.maxPlayers; p++) {
-      if (cur.lies[p] === undefined) { cur.lies[p] = autoLie(cur.q, taken); taken.add(cur.lies[p]); }
+      if (cur.lies[p] === undefined) {
+        cur.lies[p] = autoLie(cur.q, taken); taken.add(cur.lies[p]);
+        setSnap(cur, p, false); // 時間切れの自動嘘はスナップなし扱い
+      }
     }
-    g.phase = "snap";
-    await this.setPhaseTimer();
-    await this.afterChange();
-  }
-  async finishSnapPhase() {
-    const g = this.game, cur = g.cur;
-    if (!cur || g.phase !== "snap") return;
+    // スナップフェーズは廃止：嘘が揃ったらそのまま選択肢を確定して投票へ
     const opts = [{ text: cur.q.answerText, author: -1, truth: true }];
     for (let p = 0; p < CONFIG.maxPlayers; p++) opts.push({ text: cur.lies[p], author: p, truth: isTruthText(cur.lies[p], cur.q) });
     cur.options = shuffle(opts);
@@ -582,13 +652,17 @@ export class GameRoom {
     const g = this.game;
     const view = {
       phase: g.phase, setting: g.setting, freeText: g.freeText !== false, you: idx, isHost: idx === 0,
-      qIndex: g.qIndex, totalQ: g.questions.length || 8,
-      players: g.players.map((p, i) => ({ name: p.name, score: p.score, itemsLeft: p.itemsLeft, isHost: i === 0 })),
+      qIndex: g.qIndex, totalQ: g.questions.length || g.totalQ || CONFIG.defaultTotalQ,
+      mix: g.mix || CONFIG.defaultMix, itemPerQuestion: g.itemPerQuestion ?? CONFIG.defaultItemPerQuestion,
+      phaseEndsAt: g.phaseEndsAt ?? null,
+      players: g.players.map((p, i) => ({ name: p.name, score: p.score, isHost: i === 0 })),
       lastDeltas: g.lastDeltas,
     };
     const cur = g.cur;
-    if (!cur) return view;
-    if (["lie", "snap", "vote"].includes(g.phase)) {
+    if (!cur) { view.itemsLeft = view.itemPerQuestion; return view; }
+    // 文字あけの残り（この問題で自分が使える回数）
+    view.itemsLeft = Math.max(0, view.itemPerQuestion - (cur.opened[idx] ? cur.opened[idx].length : 0));
+    if (["lie", "vote"].includes(g.phase)) {
       const opened = new Set(cur.opened[idx] || []);
       const faintSet = new Set(cur.faint || []);
       view.question = {
@@ -601,12 +675,11 @@ export class GameRoom {
       };
       view.myLie = cur.lies[idx] ?? null;
       view.lieCount = Object.keys(cur.lies).length;
-      if (g.phase === "snap" || g.phase === "vote") {
-        view.mySnap = cur.snaps.includes(idx);
+      view.mySnap = cur.snaps.includes(idx); // 自分のスナップは常時見える
+      if (g.phase === "vote") {
+        // 他人のスナップは投票フェーズから公開（嘘フェーズ中は伏せる）
         view.snapCount = cur.snaps.length;
         view.snappers = cur.snaps.map(p => g.players[p].name);
-      }
-      if (g.phase === "vote") {
         view.options = cur.options.map(o => ({ text: o.text, mine: o.author === idx }));
         view.myVote = cur.votes[idx] ?? null;
       }

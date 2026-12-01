@@ -11,17 +11,19 @@ let myName = localStorage.getItem("mb_name") || "";
 let roomCode = "";
 let openMode = false;
 let lastError = "";
+let lastRenderKey = null;
+let forceNextRender = false;
+let phaseEndsAtSeen = null;
+let phaseDurationMs = 0;
 
-function apiBase() {
-  const v = ($("#apiInput") ? $("#apiInput").value.trim() : localStorage.getItem("mb_api") || "").replace(/\/$/, "");
-  // 未入力なら同オリジン（フロントとAPIが1つのWorkerで動く統合構成が既定）
-  return v || (location.protocol.startsWith("http") ? location.origin : "");
-}
+// 接続先は同オリジン固定（フロントとAPIは1つのWorker）
+function apiBase() { return location.protocol.startsWith("http") ? location.origin : ""; }
 // 単位の表示：自由記述オンのときは一切付けない。オフの数値問題だけ付ける
 function unitSuf() {
   if (!view || !view.question) return "";
   return (view.question.answerType === "number" && !view.freeText) ? (view.question.unit || "") : "";
 }
+const fmtDelta = (d) => (d > 0 ? "+" + d : d < 0 ? String(d) : "±0");
 
 function renderEntry(errorMsg) {
   document.body.classList.remove("qphase");
@@ -33,7 +35,6 @@ function renderEntry(errorMsg) {
     <p class="story">嵐で船を失った3人が流れ着いた無人島。浜辺に届くボトルの手紙には、虫食いの問題が書かれている。<br>
     <span class="hand">「一番点数の高い者が、島から帰れる」</span></p>
     <div class="row"><label>名前：<input type="text" id="nameInput" value="${esc(myName)}" maxlength="12" placeholder="名前"></label></div>
-    <div class="row"><label>WorkerのURL：<input type="text" id="apiInput" size="42" value="${esc(localStorage.getItem("mb_api") || (location.protocol.startsWith("http") ? location.origin : ""))}" placeholder="https://quidama.xxx.workers.dev"></label></div>
     <hr style="border-color:rgba(34,48,58,.35)">
     <div class="row"><label>見える文字量：
       <select id="settingSel"><option>おまかせ</option><option>よく見える</option><option>見えにくい</option></select></label>
@@ -44,29 +45,28 @@ function renderEntry(errorMsg) {
       <button class="sub" id="joinBtn">部屋に入る</button></div>
     ${savedSeat() ? `<div class="row"><button class="sub" id="rejoinBtn">前回の部屋（${esc(savedSeat().code)}）に戻る</button></div>` : ""}
     <div class="err">${esc(errorMsg || "")}</div>
-    <p class="note">部屋コードを友達2人に渡す。3人揃えば開始できる。</p>
+    <p class="note">部屋コードを友達2人に渡す。3人揃えば開始できる。対戦設定はロビーで変えられる。</p>
     <p class="note">問題出典：Quiz Works（quiz-works.com）／ Wikidata</p>
     </div>`;
   $("#createBtn").onclick = async () => {
     const name = $("#nameInput").value.trim(); if (!name) return renderEntry("名前を入れてください");
-    myName = name; localStorage.setItem("mb_name", name); localStorage.setItem("mb_api", apiBase());
+    myName = name; localStorage.setItem("mb_name", name);
     try {
       const res = await fetch(apiBase() + "/api/rooms", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ setting: $("#settingSel").value, freeText: $("#freeTextSel").value === "on" }) });
       const data = await res.json();
       connect(data.code);
-    } catch (e) { renderEntry("部屋を作れませんでした。WorkerのURLを確認してください。"); }
+    } catch (e) { renderEntry("部屋を作れませんでした。時間をおいてもう一度。"); }
   };
   $("#joinBtn").onclick = () => {
     const name = $("#nameInput").value.trim(); if (!name) return renderEntry("名前を入れてください");
     const code = $("#codeInput").value.trim().toUpperCase(); if (code.length !== 4) return renderEntry("4文字の部屋コードを入れてください");
-    myName = name; localStorage.setItem("mb_name", name); localStorage.setItem("mb_api", apiBase());
+    myName = name; localStorage.setItem("mb_name", name);
     connect(code);
   };
   const rejoinBtn = $("#rejoinBtn");
   if (rejoinBtn) rejoinBtn.onclick = () => {
     const seat = savedSeat(); if (!seat) return;
     if (!myName) return renderEntry("名前を入れてください");
-    localStorage.setItem("mb_api", apiBase());
     connect(seat.code);
   };
 }
@@ -75,38 +75,103 @@ let retryCount = 0;
 function savedSeat() { try { return JSON.parse(localStorage.getItem("mb_seat") || "null"); } catch { return null; } }
 function connect(code) {
   roomCode = code;
-  const base = (localStorage.getItem("mb_api") || "").replace(/\/$/, "") || location.origin;
   const seat = savedSeat();
   const token = seat && seat.code === code ? seat.token : null;
-  const sock = new WebSocket(base.replace(/^http/, "ws") + "/api/rooms/" + code + "/ws");
+  const sock = new WebSocket(location.origin.replace(/^http/, "ws") + "/api/rooms/" + code + "/ws");
   ws = sock;
   sock.onopen = () => sock.send(JSON.stringify({ type: "join", name: myName, token }));
   sock.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
     if (msg.type === "joined") { localStorage.setItem("mb_seat", JSON.stringify({ code: roomCode, token: msg.token })); }
-    if (msg.type === "state") { view = msg.view; lastError = ""; retryCount = 0; render(); }
-    if (msg.type === "error") { lastError = msg.message; if (!view) renderEntry(msg.message); else render(); }
+    if (msg.type === "state") { lastError = ""; retryCount = 0; handleState(msg.view); }
+    if (msg.type === "error") {
+      lastError = msg.message;
+      if (!view) renderEntry(msg.message);
+      else { forceNextRender = true; renderWithPreserve(); }
+    }
   };
   sock.onclose = () => {
     if (ws !== sock) return; // 既に張り直し済み
     if (view && retryCount < 10) {
       retryCount++;
       lastError = "接続が切れました。再接続しています…";
-      render();
+      forceNextRender = true; renderWithPreserve();
       setTimeout(() => { if (ws === sock) connect(roomCode); }, 2000);
     } else if (view) {
       lastError = "接続が切れました。再読み込みしてください。";
-      render();
+      forceNextRender = true; renderWithPreserve();
     }
   };
 }
 const send = (obj) => ws && ws.readyState === 1 && ws.send(JSON.stringify(obj));
 
+/* ---------- 再描画の抑制：表示が変わらない state では全体を描き直さない ---------- */
+function renderKeyOf(v) {
+  return JSON.stringify([
+    v.phase, v.qIndex, v.you, v.isHost, openMode, lastError,
+    v.players.map(p => p.name + ":" + p.score).join(","),
+    v.setting, v.freeText, v.totalQ, v.mix, v.itemPerQuestion, v.itemsLeft,
+    v.myLie, v.mySnap, v.myVote,
+    v.snapCount, (v.snappers || []).join(","),
+    v.options ? v.options.map(o => o.text + (o.mine ? "!" : "")).join("|") : "",
+    v.question ? v.question.text + "/" + (v.question.hiddenPos || []).join(".") : "",
+    v.reveal ? v.reveal.answerText + JSON.stringify(v.reveal.deltas) : "",
+    v.ranking ? v.ranking.map(p => p.name + p.score).join(",") : "",
+    v.lastDeltas ? v.lastDeltas.join(",") : "",
+  ]);
+}
+function handleState(v) {
+  view = v;
+  if (v.phaseEndsAt && v.phaseEndsAt !== phaseEndsAtSeen) {
+    phaseEndsAtSeen = v.phaseEndsAt;
+    phaseDurationMs = Math.max(1000, v.phaseEndsAt - Date.now());
+  }
+  if (!v.phaseEndsAt) phaseEndsAtSeen = null;
+  const key = renderKeyOf(v);
+  if (!forceNextRender && key === lastRenderKey) {
+    updateDynamic(); // カウント等の差分だけ
+    return;
+  }
+  forceNextRender = false;
+  renderWithPreserve();
+  lastRenderKey = renderKeyOf(view);
+}
+function updateDynamic() {
+  const c = $("#lieCount");
+  if (c && view) c.textContent = `送信 ${view.lieCount} / 3 人`;
+}
+/* 再描画しても入力中の嘘・フォーカス・スクロールを失わない */
+function renderWithPreserve() {
+  const inp = $("#lieInput");
+  let saved = null;
+  if (inp) saved = { value: inp.value, s: inp.selectionStart, e: inp.selectionEnd, focus: document.activeElement === inp };
+  const sy = window.scrollY;
+  render();
+  const ni = $("#lieInput");
+  if (saved && ni && !ni.disabled) {
+    ni.value = saved.value;
+    if (saved.focus) { ni.focus(); try { ni.setSelectionRange(saved.s, saved.e); } catch { /* 数値欄等 */ } }
+  }
+  window.scrollTo(0, sy);
+}
+/* 制限時間：250msごとにタイマー要素だけを更新する（全体再描画はしない） */
+setInterval(() => {
+  const t = $("#timerText"), f = $("#timerFill");
+  if (!t && !f) return;
+  if (!view || !view.phaseEndsAt) { if (t) t.textContent = ""; if (f) f.style.width = "0%"; return; }
+  const left = Math.max(0, view.phaseEndsAt - Date.now());
+  if (t) t.textContent = "残り " + Math.ceil(left / 1000) + " 秒";
+  if (f) {
+    f.style.width = (phaseDurationMs ? Math.max(0, Math.min(100, left / phaseDurationMs * 100)) : 0) + "%";
+    f.style.background = left <= 10000 ? "#b23a1e" : "#175263";
+  }
+}, 250);
+
 function renderScores() {
   if (!view) { $("#scores").innerHTML = ""; return; }
   $("#scores").innerHTML = `<div class="log-title">航海日誌 ― 帰れるのは一番点数の高い一人だけ</div>` + view.players.map((p, i) => `
     <div class="log-line ${i === view.you ? "me" : ""}">
-      <span>${esc(p.name)}${i === view.you ? "（文字あけ残り " + p.itemsLeft + "）" : ""}</span>
+      <span>${esc(p.name)}</span>
       <span><span class="pt">${p.score}</span> 点 <span class="delta">${view.lastDeltas ? (view.lastDeltas[i] > 0 ? '<span class="plus">+' + view.lastDeltas[i] + "</span>" : view.lastDeltas[i] < 0 ? '<span class="minus">' + view.lastDeltas[i] + "</span>" : "±0") : ""}</span></span>
     </div>`).join("");
 }
@@ -121,11 +186,12 @@ function letterHTML(opts = {}) {
   }).join("");
   return `<div class="letter-wrap">
     ${opts.bottle ? '<img class="bottle-img" src="assets/bottle.webp" alt="">' : ""}
-    <div class="letter damage-${q.damage}" style="--tilt:${tiltFor(view.qIndex)}deg">
+    <div class="letter damage-${q.damage}${opts.bottle ? " with-bottle" : ""}" style="--tilt:${tiltFor(view.qIndex)}deg">
       <div class="letter-inner">
         <div class="qhead">第 ${view.qIndex + 1} 問 / ${view.totalQ}<span class="diff">${q.diff}</span>
         <span class="dmg">損傷：${q.damageLabel}</span>
-        <span class="note">隠し ${Math.round(q.rate * 100)}%</span></div>
+        <span class="note">隠し ${Math.round(q.rate * 100)}%</span><span class="timer" id="timerText"></span></div>
+        <div class="tbar"><div class="tbar-fill" id="timerFill"></div></div>
         <div class="qtext">${body}</div>
       </div>
       <div class="stains stain-${q.damage}"></div>
@@ -151,26 +217,40 @@ function bindOpen() {
   });
 }
 function itemRow() {
-  const left = view.players[view.you] ? view.players[view.you].itemsLeft : 0;
-  return `<div class="row"><button class="sub" id="itemBtn" ${left <= 0 ? "disabled" : ""}>文字あけ（残り${left}）${openMode ? "：開けたい ■ をクリック" : ""}</button></div>`;
+  const left = view.itemsLeft ?? 0;
+  return `<div class="row"><button class="sub" id="itemBtn" ${left <= 0 ? "disabled" : ""}>文字あけ（あと${left}）${openMode ? "：開けたい ■ をクリック" : ""}</button></div>`;
 }
-function bindItem() { const b = $("#itemBtn"); if (b) b.onclick = () => { openMode = !openMode; render(); }; }
+function bindItem() { const b = $("#itemBtn"); if (b) b.onclick = () => { openMode = !openMode; forceNextRender = true; renderWithPreserve(); lastRenderKey = renderKeyOf(view); }; }
 function tiltFor(i) { return (((i * 37) % 5) - 2) * 0.6; }
 
+function settingsSummary() {
+  return `見える文字量「${esc(view.setting)}」／自由記述 ${view.freeText ? "オン" : "オフ"}／問題数 ${view.totalQ}問／難易度 ${esc(view.mix)}／文字あけ 1問${view.itemPerQuestion}回`;
+}
 function render() {
   renderScores();
   const m = $("#main");
   if (!view) return;
-  document.body.classList.toggle("qphase", ["lie", "snap", "vote"].includes(view.phase));
+  document.body.classList.toggle("qphase", ["lie", "vote"].includes(view.phase));
   const err = lastError ? `<div class="err">${esc(lastError)}</div>` : "";
   if (view.phase === "lobby") {
+    const sel = (id, cur, opts) => `<select id="${id}">${opts.map(o => `<option value="${o}" ${String(o) === String(cur) ? "selected" : ""}>${o}</option>`).join("")}</select>`;
     m.innerHTML = `<div class="paper" style="--tilt:0.5deg">
       <span class="phase-tag">ロビー</span>
       <p>部屋コード</p><div class="roomcode">${roomCode}</div>
       <p>参加者（${view.players.length} / 3）：${view.players.map(p => esc(p.name)).join("、")}</p>
-      <p class="note">対戦設定：見える文字量「${esc(view.setting)}」／ 自由記述 ${view.freeText ? "オン" : "オフ"}</p>
-      ${view.isHost ? `<div class="row"><button id="startBtn" ${view.players.length !== 3 ? "disabled" : ""}>ボトルを開ける（全8問）</button></div>` : "<p>ホストの開始を待っています…</p>"}${err}</div>`;
-    const b = $("#startBtn"); if (b) b.onclick = () => send({ type: "start" });
+      ${view.isHost ? `
+      <div class="row"><label>見える文字量：${sel("setSetting", view.setting, ["おまかせ", "よく見える", "見えにくい"])}</label>
+      <label>自由記述：<select id="setFree"><option value="on" ${view.freeText ? "selected" : ""}>オン</option><option value="off" ${!view.freeText ? "selected" : ""}>オフ</option></select></label></div>
+      <div class="row"><label>問題数：${sel("setTotalQ", view.totalQ, [4, 8, 12])}</label>
+      <label>難易度：${sel("setMix", view.mix, ["やさしい", "ふつう", "難しい"])}</label>
+      <label>文字あけ（1問）：${sel("setItem", view.itemPerQuestion, [0, 1, 2, 3, 5])}</label></div>
+      <div class="row"><button id="startBtn" ${view.players.length !== 3 ? "disabled" : ""}>ボトルを開ける（全${view.totalQ}問）</button></div>`
+        : `<p class="note">対戦設定：${settingsSummary()}</p><p>ホストの開始を待っています…</p>`}${err}</div>`;
+    if (view.isHost) {
+      const apply = () => send({ type: "settings", setting: $("#setSetting").value, freeText: $("#setFree").value === "on", totalQ: Number($("#setTotalQ").value), mix: $("#setMix").value, itemPerQuestion: Number($("#setItem").value) });
+      for (const id of ["#setSetting", "#setFree", "#setTotalQ", "#setMix", "#setItem"]) $(id).onchange = apply;
+      const b = $("#startBtn"); if (b) b.onclick = () => send({ type: "start" });
+    }
     return;
   }
   if (view.phase === "lie") {
@@ -180,26 +260,18 @@ function render() {
     m.innerHTML = `${letterHTML({ bottle: true })}
     <div class="paper" style="--tilt:${tiltFor(view.qIndex)}deg">
       <span class="phase-tag">嘘作り</span>
-      <p class="note">${word ? "嘘の言葉を1つ書く。" : freeInput ? "嘘を1つ書く。" : "嘘の数字を書く（単位：" + view.question.unit + "）。"}送信 ${view.lieCount} / 3 人</p>
+      <p class="note">${word ? "嘘の言葉を1つ書く。" : freeInput ? "嘘を1つ書く。" : "嘘の数字を書く（単位：" + view.question.unit + "）。"}<span id="lieCount">送信 ${view.lieCount} / 3 人</span></p>
       <div class="row">${freeInput
         ? `<input type="text" id="lieInput" placeholder="嘘" ${done ? "disabled" : ""}>`
         : `<input type="number" id="lieInput" placeholder="嘘の数字" ${done ? "disabled" : ""}><span>${view.question.unit}</span>`}
-      <button id="lieBtn" ${done ? "disabled" : ""}>${done ? "送信済み" : "嘘を送信"}</button></div>${err}${itemRow()}</div>`;
-    if (!done) $("#lieBtn").onclick = () => send({ type: "lie", value: $("#lieInput").value });
-    bindItem(); bindOpen();
-    return;
-  }
-  if (view.phase === "snap") {
-    m.innerHTML = `${letterHTML()}
-    <div class="paper" style="--tilt:${tiltFor(view.qIndex)}deg">
-      <span class="phase-tag">スナップ判定</span>
-      <p>賭けるならスナップ。人数 N がこの問題の点の大きさになる。</p>
-      <div class="row"><button id="snapBtn" class="${view.mySnap ? "snap-on" : ""}">${view.mySnap ? "スナップ宣言済み（取り消す）" : "スナップする"}</button>
-      ${view.mySnap ? '<span class="stamp">賭</span>' : ""}
-      <button class="sub" id="passBtn">スナップしない</button></div>
-      <p class="note">あなたの嘘：${esc(view.myLie)}${unitSuf()}</p>${err}${itemRow()}</div>`;
-    $("#snapBtn").onclick = () => send({ type: "snap", on: !view.mySnap });
-    $("#passBtn").onclick = () => send({ type: "snap", on: false });
+      <button id="lieBtn" ${done ? "disabled" : ""}>${done ? "送信済み" : "嘘を送信"}</button></div>
+      <div class="row"><button id="snapToggle" class="snap-toggle ${view.mySnap ? "on" : ""}" ${done ? "disabled" : ""} aria-label="スナップ">賭</button>
+      <span class="note">${done ? (view.mySnap ? "スナップして送信した" : "スナップなしで送信した") : view.mySnap ? "スナップ：賭ける（送信で確定）" : "スナップ：押すと賭ける"}</span></div>
+      ${done ? `<p class="note">あなたの嘘：${esc(view.myLie)}${unitSuf()}</p>` : ""}${err}${itemRow()}</div>`;
+    if (!done) {
+      $("#lieBtn").onclick = () => send({ type: "lie", value: $("#lieInput").value, snap: !!view.mySnap });
+      $("#snapToggle").onclick = () => send({ type: "snap", on: !view.mySnap });
+    }
     bindItem(); bindOpen();
     return;
   }
@@ -218,18 +290,32 @@ function render() {
   if (view.phase === "reveal") {
     const r = view.reveal;
     const truthCount = r.options.filter(o => o.truth).length;
-    const name = (o) => o.author === -1 ? "★正解" : o.truth ? `★正解（${esc(view.players[o.author].name)} の嘘）` : esc(view.players[o.author].name) + " の嘘";
+    const name = (o) => o.author === -1 ? "正解" : o.truth ? `正解（${esc(view.players[o.author].name)} の嘘）` : esc(view.players[o.author].name) + " の嘘";
     const pname = (i) => esc(view.players[i].name);
     const rSuf = view.freeText ? "" : r.unit;
     m.innerHTML = `${revealLetterHTML()}
     <div class="paper" style="--tilt:${tiltFor(view.qIndex)}deg">
       <span class="phase-tag">発表</span>
-      <p class="note">スナップ ${r.snapCount} 人${r.snappers.length ? "（" + r.snappers.join("、") + "）" : ""}</p>
-      <p>正解：<b>${esc(r.answerText)}${rSuf}</b>${truthCount > 1 ? ` <span class="hand">正解が${truthCount}つあった</span>` : ""}</p>
-      <table><tr><th>選択肢</th><th>正体</th><th>選んだ人</th></tr>
-      ${r.options.map(o => `<tr><td>${esc(o.text)}${rSuf}</td><td>${name(o)}</td><td>${o.voters.map(pname).join("、") || "―"}</td></tr>`).join("")}</table>
-      <table style="margin-top:10px"><tr><th>プレイヤー</th><th>投票</th><th>嘘</th><th>増減</th></tr>
-      ${r.detail.map(d => `<tr><td>${pname(d.player)}</td><td>${d.correct ? "正解" : "不正解"}（${d.voteDelta > 0 ? "+" : ""}${d.voteDelta}）</td><td>騙し ${d.liePickers} 人（${d.lieDelta > 0 ? "+" : ""}${d.lieDelta}）</td><td>${r.deltas[d.player] > 0 ? "+" : ""}${r.deltas[d.player]}</td></tr>`).join("")}</table>
+      <div class="reveal-answer">
+        <span class="stamp seikai">正解</span>
+        <div class="reveal-ans">${esc(r.answerText)}${rSuf}</div>
+        ${truthCount > 1 ? `<div class="hand">正解が${truthCount}つあった</div>` : ""}
+        <p class="note">スナップ ${r.snapCount} 人${r.snappers.length ? "（" + r.snappers.join("、") + "）" : ""}${r.snapCount ? ` ― この問題は ${r.snapCount} 点の大きさ` : ""}</p>
+      </div>
+      <div class="reveal-opts">
+      ${r.options.map(o => `<div class="ropt ${o.truth ? "truth" : ""}">
+        <div class="ropt-top"><span class="ropt-text">${esc(o.text)}${rSuf}</span><span class="ropt-who">${name(o)}</span></div>
+        <div class="ropt-voters">${o.voters.length ? "選んだ人：" + o.voters.map(pname).join("、") : "誰も選ばず"}</div>
+      </div>`).join("")}
+      </div>
+      <div class="reveal-scores">
+      ${r.detail.map(d => `<div class="rscore">
+        <span class="rname">${pname(d.player)}</span>
+        <span class="chip ${d.voteDelta > 0 ? "plus" : d.voteDelta < 0 ? "minus" : "zero"}">${d.correct ? "正解" : "不正解"} ${fmtDelta(d.voteDelta)}</span>
+        <span class="chip ${d.lieDelta > 0 ? "plus" : d.lieDelta < 0 ? "minus" : "zero"}">${d.lieIsTruth ? "正解と同じ嘘" : d.liePickers > 0 ? `嘘が${d.liePickers}人に刺さった ${fmtDelta(d.lieDelta)}` : `嘘は不発 ${fmtDelta(d.lieDelta)}`}</span>
+        <span class="chip total ${r.deltas[d.player] > 0 ? "plus" : r.deltas[d.player] < 0 ? "minus" : "zero"}">${fmtDelta(r.deltas[d.player])}</span>
+      </div>`).join("")}
+      </div>
       ${view.isHost ? `<div class="row"><button id="nextBtn">${view.qIndex + 1 >= view.totalQ ? "結果を見る" : "次の問題へ"}</button></div>` : "<p class='note'>ホストが次へ進めるのを待っています…</p>"}${err}</div>`;
     const b = $("#nextBtn"); if (b) b.onclick = () => send({ type: "next" });
     return;
