@@ -83,8 +83,9 @@ body.qphase h1 { font-size:19px; margin:2px 0 0; }
   font-size:20px; line-height:1.85; letter-spacing:.03em; padding:8px 2px 4px; margin:4px 0;
   word-break:break-all;
 }
-.qtext .h { color:var(--ink); background:rgba(34,48,58,.16); cursor:pointer; }
+.qtext .h { color:var(--ink); background:rgba(34,48,58,.16); cursor:pointer; transition:background-color .15s ease; }
 .qtext .h:hover { background:rgba(178,58,30,.4); }
+.qtext .h:active { background:rgba(178,58,30,.65); }
 .qtext.noitems .h { cursor:default; }
 .qtext.noitems .h:hover { background:rgba(34,48,58,.16); }
 .qtext .opened { color:var(--stamp); font-weight:600; }
@@ -129,9 +130,12 @@ button {
   font-family:"Kaisei Decol", serif; background:var(--sea); color:var(--paper);
   border:none; padding:10px 20px; font-size:16px; cursor:pointer;
   box-shadow:3px 3px 0 rgba(0,0,0,.3);
+  transition:transform .13s ease, box-shadow .13s ease, background-color .18s ease, opacity .15s ease;
 }
-button:active { transform:translate(2px, 2px); box-shadow:1px 1px 0 rgba(0,0,0,.3); }
+button:hover:not(:disabled) { transform:translateY(-2px); box-shadow:4px 5px 0 rgba(0,0,0,.3); }
+button:active:not(:disabled) { transform:translate(2px, 2px); box-shadow:1px 1px 0 rgba(0,0,0,.3); }
 button.sub { background:var(--paper2); color:var(--ink); box-shadow:2px 2px 0 rgba(0,0,0,.25); }
+button.sub:hover:not(:disabled) { box-shadow:3px 4px 0 rgba(0,0,0,.25); }
 button:disabled { opacity:.45; cursor:default; }
 button.snap-on { background:var(--stamp); }
 input[type=number], input[type=text] {
@@ -147,7 +151,10 @@ select { font-size:15px; padding:8px; background:var(--paper); color:var(--ink);
   background:var(--paper2); color:var(--ink); font-family:"Shippori Mincho", serif; font-weight:400;
   box-shadow:2px 3px 0 rgba(0,0,0,.25);
   transform:rotate(var(--rot, 0deg));
+  transition:transform .13s ease, box-shadow .13s ease;
 }
+.opt:hover:not(:disabled) { transform:rotate(var(--rot, 0deg)) translateY(-2px); box-shadow:3px 5px 0 rgba(0,0,0,.28); }
+.opt:active:not(:disabled) { transform:rotate(var(--rot, 0deg)) translate(1px, 2px); box-shadow:1px 1px 0 rgba(0,0,0,.25); }
 .opt:disabled { opacity:.55; }
 .note { color:rgba(34,48,58,.72); font-size:13px; }
 .hand { font-family:"Yuji Syuku", cursive; font-size:17px; }
@@ -208,8 +215,13 @@ td, th { padding:3px 6px; border-bottom:1px dashed rgba(34,48,58,.4); text-align
   border:3px double var(--stamp); background:transparent; color:var(--stamp);
   font-family:"Kaisei Decol", serif; font-size:24px; line-height:1; padding:0;
   transform:rotate(-8deg); box-shadow:none; cursor:pointer;
+  transition:transform .13s ease, background-color .18s ease, opacity .15s ease;
 }
+.snap-toggle:hover:not(:disabled) { transform:rotate(-8deg) scale(1.07); box-shadow:none; }
+.snap-toggle:active:not(:disabled) { transform:rotate(-8deg) scale(.93); box-shadow:none; }
 .snap-toggle.on { background:var(--stamp); color:var(--paper); transform:rotate(5deg); }
+.snap-toggle.on:hover:not(:disabled) { transform:rotate(5deg) scale(1.07); }
+.snap-toggle.on:active:not(:disabled) { transform:rotate(5deg) scale(.93); }
 .snap-toggle:disabled { opacity:.45; cursor:default; }
 
 /* ===== 発表画面：正解を主役に、選択肢と得点を読みやすく ===== */
@@ -236,3 +248,31 @@ td, th { padding:3px 6px; border-bottom:1px dashed rgba(34,48,58,.4); text-align
   border:1px dashed rgba(34,48,58,.55); border-radius:12px; padding:0 8px;
 }
 .voter-none { font-size:12px; color:rgba(34,48,58,.6); }
+
+/* 入口の読み込み表示：波のように揺れる3つのドット（文言なし） */
+#entryBusy { text-align:center; padding:10px 0 2px; }
+#entryBusy[hidden] { display:none; }
+.busy-dots { display:inline-flex; gap:7px; }
+.busy-dots i {
+  width:10px; height:10px; border-radius:50%; background:var(--sea); display:block;
+  animation:busyWave 1s ease-in-out infinite;
+}
+.busy-dots i:nth-child(2) { animation-delay:.15s; }
+.busy-dots i:nth-child(3) { animation-delay:.3s; }
+@keyframes busyWave { 0%, 100% { transform:translateY(0); opacity:.45; } 50% { transform:translateY(-6px); opacity:1; } }
+
+/* 結果発表の挟み画面：文字と倍率だけを大きく出す */
+#revealIntro {
+  position:fixed; inset:0; z-index:50; cursor:pointer;
+  background:rgba(23,82,99,.93);
+  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:22px;
+  animation:introIn .25s ease-out;
+}
+@keyframes introIn { 0% { opacity:0; } 100% { opacity:1; } }
+.intro-word {
+  font-family:"Kaisei Decol", serif; font-weight:700; font-size:64px; letter-spacing:.14em;
+  color:var(--paper); text-shadow:3px 3px 0 rgba(0,0,0,.3);
+  animation:introPop .45s cubic-bezier(.2,.9,.3,1.3);
+}
+@keyframes introPop { 0% { transform:scale(.8); opacity:0; } 100% { transform:scale(1); opacity:1; } }
+.intro-stake { font-size:40px; padding:4px 30px 6px; }

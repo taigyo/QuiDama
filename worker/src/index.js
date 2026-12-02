@@ -56,8 +56,8 @@ function largestRemainder(total, weights) {
   for (let k = 0; k < order.length && rem > 0; k++, rem--) base[order[k][1]]++;
   return base;
 }
-// 数値問題の上限は問題数の1/4（切り上げ）：4問→1、8問→2、12問→3
-function maxNumberFor(totalQ) { return Math.ceil(totalQ / 4); }
+// 数値問題の上限：4問→1、8問→1、12問→2（基本は単語問題で構成する）
+function maxNumberFor(totalQ) { return totalQ >= 12 ? 2 : 1; }
 const DIFF_LABEL = { easy: "易", normal: "普通", hard: "難" };
 const DAMAGES = ["mold", "wet", "fade", "decay"];
 const DAMAGE_LABEL = { mold: "カビ", wet: "濡れ", fade: "退色", decay: "劣化" };
@@ -258,20 +258,47 @@ function computeDeltas(playerCount, options, votes, snapCount) {
   }
   return { deltas, detail };
 }
-// 出題：難易度配分（mix）と問題数に従い、数値問題は上限（問題数の1/4）まで。
+/* ---------- 出題バランス（2026-12-02 改修第4弾） ----------
+   競技クイズの中心は歴史・地理・文学・言葉・科学・社会・芸能・スポーツ等の
+   大ジャンルで、「映画監督は誰」のような細分化された人物当ては端役。
+   そのため出題は次の優先順で選ぶ：
+   1. Quiz Works 出典（競技クイズ文体そのもの。日本語ジャンル名カテゴリ）
+   2. Wikidata の中心カテゴリ（首都・国・通貨・山・川・ゲーム発売年 等）
+   3. マイナーカテゴリ（director / developer / author_manga / inventor / film）は
+      50%の確率で1試合に1問だけ（事前抽選で1問だけ差し込む） */
+const MINOR_CATS = new Set(["director", "developer", "author_manga", "inventor", "film"]);
+function isQW(q) { return typeof q.id === "string" && q.id.startsWith("qw"); }
+function isMinorCat(q) { return MINOR_CATS.has(q.cat); }
+function priorityOrdered(list) {
+  return [
+    ...shuffle(list.filter(isQW)),
+    ...shuffle(list.filter(q => !isQW(q) && !isMinorCat(q))),
+    ...shuffle(list.filter(isMinorCat)),
+  ];
+}
+// 出題：難易度配分（mix）と問題数に従い、数値問題は上限まで。
 // カテゴリ分散：同一カテゴリは1試合に最大2問まで。未使用カテゴリ→1回使用→
 // それでも足りない場合のみ上限緩和、の順で貪欲に選ぶ（試作と同一ロジック）。
-function takeWithCatCap(bucket, n, catCount, used) {
+// gate.minorLeft が尽きたマイナーカテゴリは通常の抽選から外し、
+// 最後の手段（小プールで枠が埋まらない時）でのみ使う。
+function takeWithCatCap(bucket, n, catCount, used, gate) {
   const out = [];
+  const tryTake = (q, ignoreGate) => {
+    if (out.length >= n || used.has(q)) return;
+    if (!ignoreGate && gate && isMinorCat(q) && gate.minorLeft <= 0) return;
+    used.add(q); catCount[q.cat] = (catCount[q.cat] || 0) + 1;
+    if (gate && isMinorCat(q)) gate.minorLeft--;
+    out.push(q);
+  };
   for (const cap of [1, 2, Infinity]) {
     for (const q of bucket) {
       if (out.length >= n) break;
-      if (used.has(q)) continue;
-      if ((catCount[q.cat] || 0) < cap) {
-        used.add(q); catCount[q.cat] = (catCount[q.cat] || 0) + 1; out.push(q);
-      }
+      if ((catCount[q.cat] || 0) < cap) tryTake(q, false);
     }
     if (out.length >= n) break;
+  }
+  if (out.length < n) {
+    for (const q of bucket) { if (out.length >= n) break; tryTake(q, true); }
   }
   return out;
 }
@@ -282,7 +309,7 @@ function selectQuestions(pool, totalQ = CONFIG.defaultTotalQ, mix = CONFIG.defau
   const byDT = {};
   for (const d of diffs) {
     const sub = pool.filter(q => normDiff(q.diff) === d);
-    byDT[d] = { word: shuffle(sub.filter(isWord)), number: shuffle(sub.filter(q => !isWord(q))) };
+    byDT[d] = { word: priorityOrdered(sub.filter(isWord)), number: priorityOrdered(sub.filter(q => !isWord(q))) };
   }
   const maxNum = maxNumberFor(totalQ);
   // 数値の総数：上限いっぱいが基本、たまに減らす（従来パターンの分布に寄せる）
@@ -298,27 +325,39 @@ function selectQuestions(pool, totalQ = CONFIG.defaultTotalQ, mix = CONFIG.defau
   const catCount = {};
   const used = new Set();
   const chosen = [];
+  const gate = { minorLeft: 0 }; // マイナーは事前抽選の1問だけ。通常抽選には混ぜない
+  // マイナーカテゴリの事前抽選：50%の確率で単語問題を1問だけ差し込む
+  const preByDiff = { easy: 0, normal: 0, hard: 0 };
+  if (Math.random() < 0.5) {
+    for (const q of shuffle(pool.filter(x => isWord(x) && isMinorCat(x)))) {
+      const d = normDiff(q.diff);
+      if (perDiff[d] - preByDiff[d] > 0) {
+        chosen.push(q); used.add(q); catCount[q.cat] = 1; preByDiff[d]++;
+        break;
+      }
+    }
+  }
   for (const d of diffs) {
-    const need = perDiff[d];
-    const nums = takeWithCatCap(byDT[d].number, Math.min(numAlloc[d], need), catCount, used);
-    const words = takeWithCatCap(byDT[d].word, need - nums.length, catCount, used);
+    const need = perDiff[d] - preByDiff[d];
+    const nums = takeWithCatCap(byDT[d].number, Math.min(numAlloc[d], need), catCount, used, gate);
+    const words = takeWithCatCap(byDT[d].word, need - nums.length, catCount, used, gate);
     let got = nums.length + words.length;
     chosen.push(...nums, ...words);
     if (got < need) { // 自分の難易度で足りなければ他難易度の単語→数値の順で借りる
       for (const od of diffs) {
         if (got >= need) break;
-        const extra = takeWithCatCap(byDT[od].word, need - got, catCount, used);
+        const extra = takeWithCatCap(byDT[od].word, need - got, catCount, used, gate);
         chosen.push(...extra); got += extra.length;
       }
       for (const od of diffs) {
         if (got >= need) break;
-        const extra = takeWithCatCap(byDT[od].number, need - got, catCount, used);
+        const extra = takeWithCatCap(byDT[od].number, need - got, catCount, used, gate);
         chosen.push(...extra); got += extra.length;
       }
     }
   }
   if (chosen.length < totalQ) { // 最終不足分は残りから（クォータより完走を優先）
-    chosen.push(...takeWithCatCap(shuffle(pool.slice()), totalQ - chosen.length, catCount, used));
+    chosen.push(...takeWithCatCap(shuffle(pool.slice()), totalQ - chosen.length, catCount, used, gate));
   }
   let final = shuffle(chosen).slice(0, totalQ);
   // 安全策：数値が上限を超えたら、未選出の単語と入れ替える
@@ -461,7 +500,7 @@ export class GameRoom {
           return;
         }
       }
-      if (g.players.length >= CONFIG.maxPlayers) { this.sendTo(ws, { type: "error", message: "満員です（3人専用）" }); return; }
+      if (g.players.length >= CONFIG.maxPlayers) { this.sendTo(ws, { type: "error", message: "満員（3人専用）" }); return; }
       const name = String(msg.name || "名無し").slice(0, 12);
       const token = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, "0")).join("");
       g.players.push({ name, score: 0, token });
@@ -472,7 +511,7 @@ export class GameRoom {
       return;
     }
     const idx = att.idx;
-    if (idx === undefined) { this.sendTo(ws, { type: "error", message: "先に参加してください" }); return; }
+    if (idx === undefined) { this.sendTo(ws, { type: "error", message: "未参加" }); return; }
     const isHost = idx === 0;
     const cur = g.cur;
 
@@ -499,10 +538,10 @@ export class GameRoom {
         if (isWord(cur.q) || g.freeText) {
           // 自由記述（単語問題は常時、数値問題は自由記述オン時）：単位なしの文字列
           lieText = String(msg.value ?? "").trim();
-          if (!lieText) { this.sendTo(ws, { type: "error", message: "嘘を書いてください" }); return; }
+          if (!lieText) { this.sendTo(ws, { type: "error", message: "嘘が未入力" }); return; }
         } else {
           const v = Number(msg.value);
-          if (!Number.isFinite(v) || v <= 0) { this.sendTo(ws, { type: "error", message: "正の数字を入力してください" }); return; }
+          if (!Number.isFinite(v) || v <= 0) { this.sendTo(ws, { type: "error", message: "正の数字で" }); return; }
           lieText = fmtNum(v);
         }
         // 正解と一致する嘘は送信できる（正解選択肢として扱われる）。
@@ -510,7 +549,7 @@ export class GameRoom {
         if (!isTruthText(lieText, cur.q)) {
           const key = normalizeAnswer(lieText, cur.q);
           if (Object.values(cur.lies).some(t => normalizeAnswer(t, cur.q) === key)) {
-            this.sendTo(ws, { type: "error", message: "他の人の嘘と同内容です" });
+            this.sendTo(ws, { type: "error", message: "他の人の嘘と同内容" });
             return;
           }
         }
@@ -529,7 +568,7 @@ export class GameRoom {
       case "vote": {
         if (g.phase !== "vote" || !cur || cur.votes[idx] !== undefined) return;
         const opt = cur.options[msg.option];
-        if (!opt || opt.author === idx) { this.sendTo(ws, { type: "error", message: "その選択肢には投票できません" }); return; }
+        if (!opt || opt.author === idx) { this.sendTo(ws, { type: "error", message: "その選択肢は選べない" }); return; }
         cur.votes[idx] = msg.option;
         if (Object.keys(cur.votes).length >= CONFIG.maxPlayers) { await this.finishVotePhase(); return; }
         break;
