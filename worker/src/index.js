@@ -644,12 +644,15 @@ export class GameRoom {
     const g = this.game, cur = g.cur;
     if (!cur || g.phase !== "lie") return;
     const taken = new Set([cur.q.answerText, ...Object.values(cur.lies)]);
+    let autoFilled = 0;
     for (let p = 0; p < CONFIG.maxPlayers; p++) {
       if (cur.lies[p] === undefined) {
         cur.lies[p] = autoLie(cur.q, taken); taken.add(cur.lies[p]);
         setSnap(cur, p, false); // 時間切れの自動嘘はスナップなし扱い
+        autoFilled++;
       }
     }
+    cur.lieTimedOut = autoFilled > 0; // クライアントのタイムオーバー演出用
     // スナップフェーズは廃止：嘘が揃ったらそのまま選択肢を確定して投票へ
     const opts = [{ text: cur.q.answerText, author: -1, truth: true }];
     for (let p = 0; p < CONFIG.maxPlayers; p++) opts.push({ text: cur.lies[p], author: p, truth: isTruthText(cur.lies[p], cur.q) });
@@ -661,12 +664,15 @@ export class GameRoom {
   async finishVotePhase() {
     const g = this.game, cur = g.cur;
     if (!cur || g.phase !== "vote") return;
+    let autoVotes = 0;
     for (let p = 0; p < CONFIG.maxPlayers; p++) {
       if (cur.votes[p] === undefined) {
         const cand = cur.options.map((o, i) => i).filter(i => cur.options[i].author !== p);
         cur.votes[p] = pick(cand);
+        autoVotes++;
       }
     }
+    cur.voteTimedOut = autoVotes > 0; // クライアントのタイムオーバー演出用
     const { deltas, detail } = computeDeltas(CONFIG.maxPlayers, cur.options, cur.votes, cur.snaps.length);
     cur.result = { deltas, detail };
     g.lastDeltas = deltas;
@@ -719,14 +725,17 @@ export class GameRoom {
       view.lieCount = Object.keys(cur.lies).length;
       view.mySnap = cur.snaps.includes(idx); // 自分のスナップは常時見える
       if (g.phase === "vote") {
+        view.lieTimedOut = !!cur.lieTimedOut;
         // 他人のスナップは投票フェーズから公開（嘘フェーズ中は伏せる）
         view.snapCount = cur.snaps.length;
         view.snappers = cur.snaps.map(p => g.players[p].name);
         view.options = cur.options.map(o => ({ text: o.text, mine: o.author === idx }));
         view.myVote = cur.votes[idx] ?? null;
+        view.voteCount = Object.keys(cur.votes).length; // クライアントのタイムオーバー判定用
       }
     }
     if (g.phase === "reveal" && cur.result) {
+      view.voteTimedOut = !!cur.voteTimedOut;
       view.reveal = {
         text: cur.q.text, answerText: cur.q.answerText, unit: cur.q.unit,
         snapCount: cur.snaps.length,

@@ -18,6 +18,8 @@ h1 small { font-size:13px; font-family:"Shippori Mincho", serif; color:var(--sha
 body.qphase #scores, body.qphase .subtitle { display:none; }
 body.qphase h1 { font-size:19px; margin:2px 0 0; }
 
+/* 部屋に入るまではスコアボードを出さない（空の箱が見えるバグ対策） */
+#scores:empty { display:none; }
 /* 航海日誌：表ではなく手書きの書き足し */
 #scores {
   background:var(--paper2); padding:8px 16px 6px; margin-bottom:12px;
@@ -89,6 +91,13 @@ body.qphase h1 { font-size:19px; margin:2px 0 0; }
 .qtext.noitems .h { cursor:default; }
 .qtext.noitems .h:hover { background:rgba(34,48,58,.16); }
 .qtext .opened { color:var(--stamp); font-weight:600; }
+/* 文字あけの瞬間：インクが滲んで文字が浮き出る */
+.qtext .opened.just-opened { animation:inkIn .7s ease-out; }
+@keyframes inkIn {
+  0% { filter:blur(5px); opacity:.15; background:rgba(178,58,30,.4); }
+  55% { filter:blur(1.5px); opacity:.8; background:rgba(178,58,30,.18); }
+  100% { filter:blur(0); opacity:1; background:transparent; }
+}
 .qtext .faint { color:rgba(34,48,58,.32); }
 .letter.damage-mold .qtext .h { color:var(--mold); background:rgba(102,113,63,.25); }
 .letter.damage-wet .qtext .h { color:transparent; text-shadow:0 0 7px rgba(34,48,58,.75); background:rgba(23,82,99,.16); }
@@ -112,19 +121,7 @@ body.qphase h1 { font-size:19px; margin:2px 0 0; }
   radial-gradient(circle at 68% 42%, rgba(46,32,21,.85) 0 13px, rgba(93,58,30,.55) 18px, transparent 25px),
   radial-gradient(circle at 22% 68%, rgba(46,32,21,.8) 0 9px, rgba(93,58,30,.5) 14px, transparent 20px),
   radial-gradient(circle at 45% 12%, rgba(93,58,30,.35) 0 6px, transparent 12px); }
-/* ボトルが流れ着き、レターが広がる導入 */
-.bottle-img {
-  position:absolute; width:118px; right:2px; top:-44px; z-index:3;
-  transform:rotate(-12deg); pointer-events:none;
-  filter:drop-shadow(3px 5px 3px rgba(0,0,0,.35));
-  animation:bottleFloat 1.9s ease forwards;
-}
-@keyframes bottleFloat {
-  0% { opacity:0; transform:translateY(36px) rotate(-22deg); }
-  25% { opacity:1; }
-  70% { opacity:1; transform:translateY(0) rotate(-11deg); }
-  100% { opacity:0; transform:translateY(-16px) rotate(-7deg); }
-}
+/* ボトルは問題の導入カード（fxOverlay）でのみ見せる。レターには重ねない */
 
 button {
   font-family:"Kaisei Decol", serif; background:var(--sea); color:var(--paper);
@@ -156,6 +153,7 @@ select { font-size:15px; padding:8px; background:var(--paper); color:var(--ink);
 .opt:hover:not(:disabled) { transform:rotate(var(--rot, 0deg)) translateY(-2px); box-shadow:3px 5px 0 rgba(0,0,0,.28); }
 .opt:active:not(:disabled) { transform:rotate(var(--rot, 0deg)) translate(1px, 2px); box-shadow:1px 1px 0 rgba(0,0,0,.25); }
 .opt:disabled { opacity:.55; }
+.opt.sel { outline:2px solid var(--stamp); opacity:1; }
 .note { color:rgba(34,48,58,.72); font-size:13px; }
 .hand { font-family:"Yuji Syuku", cursive; font-size:17px; }
 .err { color:var(--stamp); font-size:13px; min-height:18px; }
@@ -223,6 +221,19 @@ td, th { padding:3px 6px; border-bottom:1px dashed rgba(34,48,58,.4); text-align
 .snap-toggle.on:hover:not(:disabled) { transform:rotate(5deg) scale(1.07); }
 .snap-toggle.on:active:not(:disabled) { transform:rotate(5deg) scale(.93); }
 .snap-toggle:disabled { opacity:.45; cursor:default; }
+/* スナップを押した瞬間：朱印が叩きつけられる＋画面が小さく揺れる */
+.snap-toggle.stamp-hit { animation:stampHit .35s cubic-bezier(.2,.9,.3,1.2); }
+@keyframes stampHit {
+  0% { transform:rotate(-14deg) scale(1.85); opacity:.25; }
+  55% { transform:rotate(5deg) scale(.9); opacity:1; }
+  100% { transform:rotate(5deg) scale(1); opacity:1; }
+}
+body.shake #app { animation:shakeApp .3s ease; }
+@keyframes shakeApp {
+  25% { transform:translate(2px, 1px); }
+  50% { transform:translate(-2px, -1px); }
+  75% { transform:translate(1px, -1px); }
+}
 
 /* ===== 発表画面：正解を主役に、選択肢と得点を読みやすく ===== */
 .reveal-answer { text-align:center; margin:8px 0 14px; position:relative; }
@@ -261,18 +272,38 @@ td, th { padding:3px 6px; border-bottom:1px dashed rgba(34,48,58,.4); text-align
 .busy-dots i:nth-child(3) { animation-delay:.3s; }
 @keyframes busyWave { 0%, 100% { transform:translateY(0); opacity:.45; } 50% { transform:translateY(-6px); opacity:1; } }
 
-/* 結果発表の挟み画面：文字と倍率だけを大きく出す */
-#revealIntro {
+/* 演出カード（挟み画面）：問題導入・タイムオーバー・結果発表を順に全面表示する */
+#fxOverlay {
   position:fixed; inset:0; z-index:50; cursor:pointer;
   background:rgba(23,82,99,.93);
   display:flex; flex-direction:column; align-items:center; justify-content:center; gap:22px;
   animation:introIn .25s ease-out;
 }
+#fxOverlay[hidden] { display:none; }
 @keyframes introIn { 0% { opacity:0; } 100% { opacity:1; } }
 .intro-word {
   font-family:"Kaisei Decol", serif; font-weight:700; font-size:64px; letter-spacing:.14em;
   color:var(--paper); text-shadow:3px 3px 0 rgba(0,0,0,.3);
   animation:introPop .45s cubic-bezier(.2,.9,.3,1.3);
 }
+.intro-word.small { font-size:46px; }
 @keyframes introPop { 0% { transform:scale(.8); opacity:0; } 100% { transform:scale(1); opacity:1; } }
 .intro-stake { font-size:40px; padding:4px 30px 6px; }
+/* 問題導入のボトル：波に揺られて流れ着き、静かに止まる */
+.fx-bottle {
+  width:170px; pointer-events:none;
+  filter:drop-shadow(4px 7px 4px rgba(0,0,0,.4));
+  animation:bottleSway 1.2s ease-out;
+}
+@keyframes bottleSway {
+  0% { opacity:0; transform:translateY(54px) rotate(-20deg); }
+  35% { opacity:1; transform:translateY(-6px) rotate(-8deg); }
+  65% { transform:translateY(3px) rotate(-12deg); }
+  100% { opacity:1; transform:translateY(0) rotate(-10deg); }
+}
+/* 発表の段階表示：正解→選択肢が順番に→スコア。タップで一気に進められる */
+.reveal-wrap.staged .ropt { opacity:0; }
+.reveal-wrap.staged.go .ropt { animation:rowIn .45s ease forwards; animation-delay:var(--d, 0s); }
+.reveal-wrap.staged.go.instant .ropt { animation-delay:0s; }
+@keyframes rowIn { 0% { opacity:0; transform:translateY(10px); } 100% { opacity:1; transform:translateY(0); } }
+.reveal-wrap.staged:not(.scored) .next-row { visibility:hidden; }

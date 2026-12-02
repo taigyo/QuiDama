@@ -16,7 +16,11 @@ let forceNextRender = false;
 let phaseEndsAtSeen = null;
 let phaseDurationMs = 0;
 let connecting = false;
-let prevPhase = null;
+
+/* 発表の段階表示：0=正解だけ（スコア保留） 1=選択肢が順に出る 2=スコア反映済み */
+let revealStage = 2;
+let heldScores = null; // 発表の段階表示が終わるまで保留するスコア表示
+let revealTimers = [];
 
 // 接続先は同オリジン固定（フロントとAPIは1つのWorker）
 function apiBase() { return location.protocol.startsWith("http") ? location.origin : ""; }
@@ -28,6 +32,7 @@ function unitSuf() {
 
 function renderEntry(errorMsg) {
   connecting = false;
+  heldScores = null;
   document.body.classList.remove("qphase");
   $("#scores").innerHTML = "";
   $("#main").innerHTML = `
@@ -118,10 +123,58 @@ function connect(code) {
 }
 const send = (obj) => ws && ws.readyState === 1 && ws.send(JSON.stringify(obj));
 
-/* ---------- 再描画の抑制：表示が変わらない state では全体を描き直さない ----------
+/* ---------- 演出カード（挟み画面）のキュー ----------
+   問題導入（ボトル）／タイムオーバー／結果発表を順番に全面表示する。
+   クリックで現在のカードを飛ばせる。 */
+let fxQueue = [], fxBusy = false, fxTimer = null, fxWaiters = [];
+function fxCard(html, ms) { fxQueue.push({ html, ms }); pumpFx(); }
+function pumpFx() {
+  if (fxBusy) return;
+  const ov = $("#fxOverlay");
+  const item = fxQueue.shift();
+  if (!item) {
+    if (ov) ov.hidden = true;
+    const w = fxWaiters; fxWaiters = [];
+    w.forEach(f => f());
+    return;
+  }
+  fxBusy = true;
+  if (ov) { ov.innerHTML = item.html; ov.hidden = false; }
+  fxTimer = setTimeout(endFxCard, item.ms);
+}
+function endFxCard() {
+  if (fxTimer) { clearTimeout(fxTimer); fxTimer = null; }
+  fxBusy = false;
+  pumpFx();
+}
+function whenFxEmpty(fn) { if (!fxBusy && fxQueue.length === 0) fn(); else fxWaiters.push(fn); }
+function clearFx() { fxQueue = []; fxWaiters = []; if (fxTimer) { clearTimeout(fxTimer); fxTimer = null; } fxBusy = false; const ov = $("#fxOverlay"); if (ov) ov.hidden = true; }
+function questionIntroHTML(v) {
+  return `<img class="fx-bottle" src="assets/bottle.webp" alt=""><div class="intro-word small">第 ${v.qIndex + 1} 問</div>`;
+}
+function timeoutCardHTML() { return `<div class="intro-word">タイムオーバー！</div>`; }
+function revealIntroHTML(v) {
+  const stake = (v.reveal ? v.reveal.snapCount : 0) + 1;
+  return `<div class="intro-word">結果発表</div><span class="stake-badge intro-stake">×${stake}</span>`;
+}
+/* スナップを押した瞬間の朱印エフェクト：トグルが叩きつけられ、画面が小さく揺れる */
+function stampFx(el) {
+  if (el) {
+    el.classList.remove("stamp-hit");
+    void el.offsetWidth; // アニメーションを再生し直す
+    el.classList.add("stamp-hit");
+  }
+  document.body.classList.remove("shake");
+  void document.body.offsetWidth;
+  document.body.classList.add("shake");
+  setTimeout(() => document.body.classList.remove("shake"), 350);
+}
+
+/* ---------- 再描画の抑制 ----------
    構造キー（フェーズ・自分の状態・選択肢・スコア等）が同じなら全体描画はしない。
-   文字あけ（自分の openedPos の変化）は構造キーに含めず、レターの文字と
-   残りドットだけを差分更新する（回答パネルを再描画しない） */
+   構造が同じフェーズ内の軽い変化（ロビー設定・自分の投票・スナップ切替）は
+   DOMを作り直さず、その場で値とクラスだけを差し替える（patchInPlace）。
+   文字あけ（自分の openedPos の変化）はレターの文字と残りドットだけ差分更新する */
 function structureKeyOf(v) {
   return JSON.stringify([
     v.phase, v.qIndex, v.you, v.isHost, lastError,
@@ -139,7 +192,49 @@ function letterKeyOf(v) {
   if (!v.question) return "";
   return v.qIndex + "/" + (v.question.hiddenPos || []).join(".") + "/" + (v.question.openedPos || []).join(".") + "/" + (v.itemsLeft ?? "");
 }
+function optionsSig(v) { return v.options ? v.options.map(o => o.text + (o.mine ? "!" : "")).join("|") : ""; }
+/* 同じフェーズ・同じ問題のまま、その場で差し替えられる変化かどうか */
+function canPatch(prev, v) {
+  if (!prev || prev.phase !== v.phase || prev.qIndex !== v.qIndex) return false;
+  if (v.phase === "lobby") return true;
+  if (v.phase === "lie") return (prev.myLie ?? null) === (v.myLie ?? null);
+  if (v.phase === "vote") return optionsSig(prev) === optionsSig(v);
+  return false;
+}
+function patchInPlace(v) {
+  if (v.phase === "lobby") {
+    const lp = $("#lobbyPlayers");
+    if (lp) lp.textContent = `参加者（${v.players.length} / 3）：${v.players.map(p => p.name).join("、")}`;
+    const ss = $("#settingsSummary");
+    if (ss) ss.textContent = "対戦設定：" + settingsSummary();
+    if (v.isHost) {
+      // ホストが操作中のセレクトは邪魔しない（フォーカス中は値を書き換えない）
+      const setVal = (id, val) => { const el = $(id); if (el && document.activeElement !== el) el.value = String(val); };
+      setVal("#setSetting", v.setting);
+      setVal("#setFree", v.freeText ? "on" : "off");
+      setVal("#setTotalQ", v.totalQ);
+      setVal("#setMix", v.mix);
+      setVal("#setItem", v.itemPerQuestion);
+      const b = $("#startBtn"); if (b) b.disabled = v.players.length !== 3;
+    }
+    const le = $("#lobbyErr"); if (le) le.textContent = lastError || "";
+  }
+  if (v.phase === "lie") {
+    updateDynamic();
+    const st = $("#snapToggle");
+    if (st) st.classList.toggle("on", !!v.mySnap);
+  }
+  if (v.phase === "vote") {
+    document.querySelectorAll("#panel .opt").forEach(b => {
+      const i = Number(b.dataset.i);
+      b.classList.toggle("sel", v.myVote === i);
+      b.disabled = v.myVote !== null && v.myVote !== undefined ? true : !!v.options[i].mine;
+    });
+  }
+  syncOpenDiff();
+}
 function handleState(v) {
+  const prev = view;
   view = v;
   connecting = false;
   if (v.phaseEndsAt && v.phaseEndsAt !== phaseEndsAtSeen) {
@@ -147,15 +242,31 @@ function handleState(v) {
     phaseDurationMs = Math.max(1000, v.phaseEndsAt - Date.now());
   }
   if (!v.phaseEndsAt) phaseEndsAtSeen = null;
-  // 結果発表の挟み画面：reveal に入った瞬間だけ出す
-  if (v.phase === "reveal" && prevPhase !== "reveal") showIntro(v);
-  if (v.phase !== "reveal") hideIntro();
-  prevPhase = v.phase;
+  /* フェーズ遷移時の演出：タイムオーバー判定はサーバーのフラグ（自動補完があったか）で行う。
+     提出数では判定しない（最後の提出は同フェーズの view に現れず、必ず誤判定するため） */
+  if (prev && prev.phase !== v.phase) {
+    if (prev.phase === "lie" && v.phase === "vote" && v.lieTimedOut) fxCard(timeoutCardHTML(), 1100);
+    if (prev.phase === "vote" && v.phase === "reveal") {
+      heldScores = prev.players.map(p => ({ name: p.name, score: p.score }));
+      revealStage = 0;
+      if (v.voteTimedOut) fxCard(timeoutCardHTML(), 1100);
+      fxCard(revealIntroHTML(v), 1200);
+      whenFxEmpty(startRevealStages);
+    }
+    if (v.phase === "lie" && (prev.phase === "lobby" || prev.phase === "reveal")) fxCard(questionIntroHTML(v), 1200);
+    if (prev.phase === "reveal" && v.phase !== "reveal") { heldScores = null; revealStage = 2; clearRevealTimers(); }
+  }
   const sk = structureKeyOf(v);
   if (!forceNextRender && sk === lastStructureKey) {
     updateDynamic(); // カウント等の差分だけ
     const lk = letterKeyOf(v);
     if (lk !== lastLetterKey) { lastLetterKey = lk; syncOpenDiff(); }
+    return;
+  }
+  if (!forceNextRender && canPatch(prev, v)) {
+    patchInPlace(v);
+    lastStructureKey = sk;
+    lastLetterKey = letterKeyOf(v);
     return;
   }
   forceNextRender = false;
@@ -179,22 +290,24 @@ function updateDynamic() {
   const c = $("#lieCount");
   if (c && view) c.textContent = `送信 ${view.lieCount} / 3`;
 }
-/* 結果発表の挟み画面：「結果発表」と倍率だけを大きく出し、自動で消える */
-let introTimer = null;
-function showIntro(v) {
-  hideIntro();
-  const el = document.createElement("div");
-  el.id = "revealIntro";
-  const stake = (v.reveal ? v.reveal.snapCount : 0) + 1;
-  el.innerHTML = `<div class="intro-word">結果発表</div><span class="stake-badge intro-stake">×${stake}</span>`;
-  el.onclick = hideIntro;
-  document.body.appendChild(el);
-  introTimer = setTimeout(hideIntro, 1800);
+/* 発表の段階表示：カードが終わったら選択肢を順に出し、最後にスコアを反映する */
+function clearRevealTimers() { revealTimers.forEach(t => clearTimeout(t)); revealTimers = []; }
+function startRevealStages() {
+  if (!view || view.phase !== "reveal" || revealStage !== 0) return;
+  revealStage = 1;
+  const wrap = $(".reveal-wrap");
+  if (wrap) wrap.classList.add("go");
+  const rows = view.reveal ? view.reveal.options.length : 4;
+  revealTimers.push(setTimeout(applyRevealScores, 400 + rows * 300));
 }
-function hideIntro() {
-  const el = $("#revealIntro");
-  if (el) el.remove();
-  if (introTimer) { clearTimeout(introTimer); introTimer = null; }
+function applyRevealScores() {
+  clearRevealTimers();
+  if (!view || view.phase !== "reveal") return;
+  revealStage = 2;
+  heldScores = null;
+  renderScores();
+  const wrap = $(".reveal-wrap");
+  if (wrap) wrap.classList.add("go", "instant", "scored");
 }
 /* 再描画しても入力中の嘘・フォーカス・スクロールを失わない */
 function renderWithPreserve() {
@@ -224,15 +337,18 @@ setInterval(() => {
 
 function renderScores() {
   if (!view) { $("#scores").innerHTML = ""; return; }
-  $("#scores").innerHTML = `<div class="log-title">航海日誌</div>` + view.players.map((p, i) => `
+  const players = heldScores || view.players;
+  const deltas = heldScores ? null : view.lastDeltas;
+  $("#scores").innerHTML = `<div class="log-title">航海日誌</div>` + players.map((p, i) => `
     <div class="log-line ${i === view.you ? "me" : ""}">
       <span>${esc(p.name)}</span>
-      <span><span class="pt">${p.score}</span> 点 <span class="delta">${view.lastDeltas ? (view.lastDeltas[i] > 0 ? '<span class="plus">+' + view.lastDeltas[i] + "</span>" : view.lastDeltas[i] < 0 ? '<span class="minus">' + view.lastDeltas[i] + "</span>" : "±0") : ""}</span></span>
+      <span><span class="pt">${p.score}</span> 点 <span class="delta">${deltas ? (deltas[i] > 0 ? '<span class="plus">+' + deltas[i] + "</span>" : deltas[i] < 0 ? '<span class="minus">' + deltas[i] + "</span>" : "±0") : ""}</span></span>
     </div>`).join("");
 }
-/* ボトルレター：問題文は独立した手紙として提示する。opts.bottle でボトルの導入を付ける。
-   文字は1文字ずつ span にし、隠れ文字は直接クリックで開けられるようにする */
-function letterHTML(opts = {}) {
+/* ボトルレター：問題文は独立した手紙として提示する。
+   文字は1文字ずつ span にし、隠れ文字は直接クリックで開けられるようにする。
+   ボトル自体は問題の導入カード（fxOverlay）で見せる。 */
+function letterHTML() {
   const q = view.question;
   const faintSet = new Set(q.faintPos || []);
   const hiddenSet = new Set(q.hiddenPos || []);
@@ -244,7 +360,6 @@ function letterHTML(opts = {}) {
     return `<span data-i="${i}">${esc(ch)}</span>`;
   }).join("");
   return `<div class="letter-wrap">
-    ${opts.bottle ? '<img class="bottle-img" src="assets/bottle.webp" alt="">' : ""}
     <div class="letter damage-${q.damage}" style="--tilt:${tiltFor(view.qIndex)}deg">
       <div class="letter-inner">
         <div class="qhead">第 ${view.qIndex + 1} 問 / ${view.totalQ}<span class="diff">${q.diff}</span>
@@ -263,7 +378,7 @@ function mountLetter() {
   const slot = $("#letterSlot");
   if (!slot || !view.question) return;
   if (letterMountQ !== view.qIndex) {
-    slot.innerHTML = letterHTML({ bottle: view.phase === "lie" });
+    slot.innerHTML = letterHTML();
     letterMountQ = view.qIndex;
     const qt = slot.querySelector(".qtext");
     if (qt) qt.addEventListener("click", (ev) => {
@@ -287,7 +402,8 @@ function syncLetter(slot) {
     if (hiddenSet.has(i)) {
       if (!sp.classList.contains("h")) { sp.className = "h"; sp.textContent = "■"; sp.dataset.pos = i; }
     } else if (openedSet.has(i)) {
-      if (!sp.classList.contains("opened")) { sp.className = "opened"; sp.textContent = chars[i]; }
+      // 開いた文字にはインクが滲むエフェクトを付ける
+      if (!sp.classList.contains("opened")) { sp.className = "opened just-opened"; sp.textContent = chars[i]; }
     }
   });
   const qt = slot.querySelector(".qtext");
@@ -337,7 +453,7 @@ function render() {
     m.innerHTML = `<div class="paper" style="--tilt:0.5deg">
       <span class="phase-tag">ロビー</span>
       <p>部屋コード</p><div class="roomcode">${roomCode}</div>
-      <p>参加者（${view.players.length} / 3）：${view.players.map(p => esc(p.name)).join("、")}</p>
+      <p id="lobbyPlayers">参加者（${view.players.length} / 3）：${view.players.map(p => esc(p.name)).join("、")}</p>
       ${view.isHost ? `
       <div class="row"><label>見える文字量：${sel("setSetting", view.setting, ["おまかせ", "よく見える", "見えにくい"])}</label>
       <label>自由記述：<select id="setFree"><option value="on" ${view.freeText ? "selected" : ""}>オン</option><option value="off" ${!view.freeText ? "selected" : ""}>オフ</option></select></label></div>
@@ -345,7 +461,7 @@ function render() {
       <label>難易度：${sel("setMix", view.mix, ["やさしい", "ふつう", "難しい"])}</label>
       <label>文字あけ（1問）：${sel("setItem", view.itemPerQuestion, [0, 1, 2, 3, 5])}</label></div>
       <div class="row"><button id="startBtn" ${view.players.length !== 3 ? "disabled" : ""}>ボトルを開ける</button></div>`
-        : `<p class="note">対戦設定：${settingsSummary()}</p>`}${err}</div>`;
+        : `<p class="note" id="settingsSummary">対戦設定：${settingsSummary()}</p>`}<div class="err" id="lobbyErr">${esc(lastError)}</div></div>`;
     if (view.isHost) {
       const apply = () => send({ type: "settings", setting: $("#setSetting").value, freeText: $("#setFree").value === "on", totalQ: Number($("#setTotalQ").value), mix: $("#setMix").value, itemPerQuestion: Number($("#setItem").value) });
       for (const id of ["#setSetting", "#setFree", "#setTotalQ", "#setMix", "#setItem"]) $(id).onchange = apply;
@@ -369,19 +485,31 @@ function render() {
       ${done ? `<p class="note">あなたの嘘：${esc(view.myLie)}${unitSuf()}</p>` : ""}${err}${itemsDotsHTML()}</div>`;
     if (!done) {
       $("#lieBtn").onclick = () => send({ type: "lie", value: $("#lieInput").value, snap: !!view.mySnap });
-      $("#snapToggle").onclick = () => send({ type: "snap", on: !view.mySnap });
+      $("#snapToggle").onclick = (ev) => {
+        const on = !view.mySnap;
+        ev.currentTarget.classList.toggle("on", on); // 先に目で見て分かるようにする
+        if (on) stampFx(ev.currentTarget);
+        send({ type: "snap", on });
+      };
     }
     return;
   }
   if (view.phase === "vote") {
     const panel = mountQuestionFrame();
+    const voted = view.myVote !== null && view.myVote !== undefined;
     panel.innerHTML = `<div class="paper" style="--tilt:${tiltFor(view.qIndex)}deg">
       <span class="phase-tag">投票</span>
       <p><span class="stake-badge">×${(view.snapCount || 0) + 1}</span></p>
       <p>本物はどれ？</p>
-      ${view.options.map((o, i) => `<button class="opt" data-i="${i}" style="--rot:${(((i * 37) % 5) - 2) * 0.9}deg" ${o.mine ? "disabled" : ""}>${esc(o.text)}${unitSuf()}${o.mine ? "（あなたの嘘）" : ""}</button>`).join("")}
+      ${view.options.map((o, i) => `<button class="opt ${voted && view.myVote === i ? "sel" : ""}" data-i="${i}" style="--rot:${(((i * 37) % 5) - 2) * 0.9}deg" ${o.mine || voted ? "disabled" : ""}>${esc(o.text)}${unitSuf()}${o.mine ? "（あなたの嘘）" : ""}</button>`).join("")}
       ${err}${itemsDotsHTML()}</div>`;
-    panel.querySelectorAll(".opt").forEach(b => { b.onclick = () => send({ type: "vote", option: Number(b.dataset.i) }); });
+    panel.querySelectorAll(".opt").forEach(b => {
+      b.onclick = () => {
+        send({ type: "vote", option: Number(b.dataset.i) });
+        // 送信と同時に選択状態だけをその場で差し替える（リストは作り直さない）
+        panel.querySelectorAll(".opt").forEach(x => { x.classList.toggle("sel", x === b); x.disabled = true; });
+      };
+    });
     return;
   }
   if (view.phase === "reveal") {
@@ -390,8 +518,9 @@ function render() {
     const name = (o) => o.author === -1 ? "正解" : o.truth ? `正解（${esc(view.players[o.author].name)} の嘘）` : esc(view.players[o.author].name) + " の嘘";
     const pname = (i) => esc(view.players[i].name);
     const rSuf = view.freeText ? "" : r.unit;
-    m.innerHTML = `<div class="reveal-wrap">${revealLetterHTML()}
-    <div class="paper" style="--tilt:${tiltFor(view.qIndex)}deg">
+    const stageCls = revealStage === 0 ? "staged" : revealStage === 1 ? "staged go" : "staged go scored";
+    m.innerHTML = `<div class="reveal-wrap ${stageCls}">${revealLetterHTML()}
+    <div class="paper" id="revealPaper" style="--tilt:${tiltFor(view.qIndex)}deg">
       <span class="phase-tag">発表</span>
       <div class="reveal-answer">
         <span class="stamp seikai">正解</span>
@@ -400,13 +529,16 @@ function render() {
         <div class="snap-line"><span class="stake-badge">×${r.snapCount + 1}</span>${r.snappers.map(n => `<span class="snap-chip">${esc(n)}<span class="mini-stamp">賭</span></span>`).join("")}</div>
       </div>
       <div class="reveal-opts">
-      ${r.options.map(o => `<div class="ropt ${o.truth ? "truth" : ""}">
+      ${r.options.map((o, i) => `<div class="ropt ${o.truth ? "truth" : ""}" style="--d:${(i * 0.3).toFixed(1)}s">
         <div class="ropt-left"><div class="ropt-text">${esc(o.text)}${rSuf}</div><div class="ropt-who">${name(o)}</div></div>
         <div class="ropt-right">${o.voters.length ? o.voters.map(p => `<span class="voter-chip">${pname(p)}</span>`).join("") : '<span class="voter-none">誰も選ばず</span>'}</div>
       </div>`).join("")}
       </div>
-      ${view.isHost ? `<div class="row"><button id="nextBtn">${view.qIndex + 1 >= view.totalQ ? "結果を見る" : "次の問題へ"}</button></div>` : ""}${err}</div></div>`;
+      ${view.isHost ? `<div class="row next-row"><button id="nextBtn">${view.qIndex + 1 >= view.totalQ ? "結果を見る" : "次の問題へ"}</button></div>` : ""}${err}</div></div>`;
     const b = $("#nextBtn"); if (b) b.onclick = () => send({ type: "next" });
+    // タップで段階表示を進める（カード表示中はそちらが優先）
+    const rp = $("#revealPaper");
+    if (rp) rp.onclick = () => { if (!fxBusy && revealStage < 2) applyRevealScores(); };
     return;
   }
   if (view.phase === "final") {
@@ -424,4 +556,8 @@ function render() {
   }
 }
 
+document.addEventListener("DOMContentLoaded", () => {
+  const ov = $("#fxOverlay");
+  if (ov) ov.addEventListener("click", endFxCard);
+});
 renderEntry();
