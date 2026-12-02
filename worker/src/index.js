@@ -38,7 +38,7 @@ const CONFIG = {
     "ふつう": { easy: 0.25, normal: 0.50, hard: 0.25 },
     "難しい": { easy: 0.15, normal: 0.35, hard: 0.50 },
   },
-  defaultMix: "ふつう",
+  defaultMix: "やさしい",
   itemChoices: [0, 1, 2, 3, 5], // 文字あけ（1問あたり）
   defaultItemPerQuestion: 3,
 };
@@ -390,7 +390,7 @@ function sanitizeSettings(src, cur) {
   return s;
 }
 function defaultSettings() {
-  return { setting: "おまかせ", freeText: true, totalQ: CONFIG.defaultTotalQ, mix: CONFIG.defaultMix, itemPerQuestion: CONFIG.defaultItemPerQuestion };
+  return { setting: "よく見える", freeText: true, totalQ: CONFIG.defaultTotalQ, mix: CONFIG.defaultMix, itemPerQuestion: CONFIG.defaultItemPerQuestion };
 }
 function newGame(body = {}) {
   const st = sanitizeSettings(body, defaultSettings());

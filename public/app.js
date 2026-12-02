@@ -17,10 +17,84 @@ let phaseEndsAtSeen = null;
 let phaseDurationMs = 0;
 let connecting = false;
 
-/* 発表の段階表示：0=正解だけ（スコア保留） 1=選択肢が順に出る 2=スコア反映済み */
-let revealStage = 2;
+/* 発表の段階表示：0=問題公開 1=正解発表 2=選択発表 3=点数表示（スコア反映） */
+let revealStage = 3;
 let heldScores = null; // 発表の段階表示が終わるまで保留するスコア表示
 let revealTimers = [];
+let finalFanfareDone = false;
+
+/* ---------- 効果音：外部ファイルを使わず WebAudio で合成する ----------
+   紙・インク・波の世界観に寄せた小さな音だけ。オン/オフは localStorage に保存。 */
+const SFX = (() => {
+  let ctx = null, master = null;
+  let enabled = true;
+  try { enabled = localStorage.getItem("mb_sfx") !== "off"; } catch { /* 保存不可なら既定オン */ }
+  function ac() {
+    if (typeof window === "undefined" || !(window.AudioContext || window.webkitAudioContext)) return null;
+    if (!ctx) {
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+      master = ctx.createGain();
+      master.gain.value = 0.45;
+      master.connect(ctx.destination);
+    }
+    if (ctx.state === "suspended") ctx.resume().catch(() => {});
+    return ctx;
+  }
+  function tone({ type = "sine", f0 = 440, f1 = null, t = 0.15, vol = 0.2, delay = 0 } = {}) {
+    const c = ac(); if (!c) return;
+    const t0 = c.currentTime + delay;
+    const o = c.createOscillator(), g = c.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(f0, t0);
+    if (f1) o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t0 + t);
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(vol, t0 + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + t);
+    o.connect(g); g.connect(master);
+    o.start(t0); o.stop(t0 + t + 0.05);
+  }
+  function noise({ t = 0.2, vol = 0.15, delay = 0, freq = 1200, q = 0.8, type = "bandpass" } = {}) {
+    const c = ac(); if (!c) return;
+    const t0 = c.currentTime + delay;
+    const len = Math.max(1, Math.floor(c.sampleRate * t));
+    const buf = c.createBuffer(1, len, c.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    const src = c.createBufferSource(); src.buffer = buf;
+    const f = c.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = q;
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(vol, t0 + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + t);
+    src.connect(f); f.connect(g); g.connect(master);
+    src.start(t0);
+  }
+  const sounds = {
+    click() { tone({ type: "triangle", f0: 640, f1: 420, t: 0.06, vol: 0.14 }); },
+    select() { tone({ type: "triangle", f0: 520, f1: 800, t: 0.09, vol: 0.16 }); },
+    bottle() { // コルクが抜けるポン＋波の音
+      tone({ type: "sine", f0: 260, f1: 980, t: 0.09, vol: 0.22 });
+      noise({ t: 0.8, vol: 0.07, freq: 480, type: "lowpass", delay: 0.08 });
+    },
+    intro() { tone({ type: "triangle", f0: 392, t: 0.12, vol: 0.14 }); tone({ type: "triangle", f0: 587, t: 0.18, vol: 0.14, delay: 0.1 }); },
+    ink() { noise({ t: 0.22, vol: 0.12, freq: 2100 }); tone({ type: "sine", f0: 880, f1: 1320, t: 0.1, vol: 0.06 }); },
+    stamp() { noise({ t: 0.1, vol: 0.28, freq: 260, type: "lowpass" }); tone({ type: "sine", f0: 150, f1: 55, t: 0.2, vol: 0.32 }); },
+    timeout() { tone({ type: "square", f0: 233, t: 0.11, vol: 0.09 }); tone({ type: "square", f0: 233, t: 0.16, vol: 0.09, delay: 0.15 }); },
+    good() { [659, 784, 1046].forEach((f, i) => tone({ type: "triangle", f0: f, t: 0.16, vol: 0.15, delay: i * 0.07 })); },
+    scoreUp() { tone({ type: "triangle", f0: 784, t: 0.1, vol: 0.13 }); tone({ type: "triangle", f0: 1175, t: 0.16, vol: 0.13, delay: 0.08 }); },
+    bad() { tone({ type: "sine", f0: 294, f1: 130, t: 0.38, vol: 0.18 }); },
+    fanfare() { [523, 523, 523, 659, 784, 1046].forEach((f, i) => tone({ type: "triangle", f0: f, t: i === 5 ? 0.42 : 0.15, vol: 0.16, delay: i * 0.11 })); },
+  };
+  return {
+    play(name) { if (!enabled) return; try { if (sounds[name]) sounds[name](); } catch { /* 音が出なくても進行は止めない */ } },
+    get enabled() { return enabled; },
+    toggle() {
+      enabled = !enabled;
+      try { localStorage.setItem("mb_sfx", enabled ? "on" : "off"); } catch { /* 保存できなくても切替は効く */ }
+      return enabled;
+    },
+  };
+})();
 
 // 接続先は同オリジン固定（フロントとAPIは1つのWorker）
 function apiBase() { return location.protocol.startsWith("http") ? location.origin : ""; }
@@ -127,7 +201,7 @@ const send = (obj) => ws && ws.readyState === 1 && ws.send(JSON.stringify(obj));
    問題導入（ボトル）／タイムオーバー／結果発表を順番に全面表示する。
    クリックで現在のカードを飛ばせる。 */
 let fxQueue = [], fxBusy = false, fxTimer = null, fxWaiters = [];
-function fxCard(html, ms) { fxQueue.push({ html, ms }); pumpFx(); }
+function fxCard(html, ms, kind) { fxQueue.push({ html, ms, kind }); pumpFx(); }
 function pumpFx() {
   if (fxBusy) return;
   const ov = $("#fxOverlay");
@@ -140,6 +214,7 @@ function pumpFx() {
   }
   fxBusy = true;
   if (ov) { ov.innerHTML = item.html; ov.hidden = false; }
+  if (item.kind) SFX.play(item.kind);
   fxTimer = setTimeout(endFxCard, item.ms);
 }
 function endFxCard() {
@@ -152,13 +227,14 @@ function clearFx() { fxQueue = []; fxWaiters = []; if (fxTimer) { clearTimeout(f
 function questionIntroHTML(v) {
   return `<img class="fx-bottle" src="assets/bottle.webp" alt=""><div class="intro-word small">第 ${v.qIndex + 1} 問</div>`;
 }
-function timeoutCardHTML() { return `<div class="intro-word">タイムオーバー！</div>`; }
+function timeoutCardHTML() { return `<div class="intro-word timeout">タイムオーバー！</div>`; }
 function revealIntroHTML(v) {
   const stake = (v.reveal ? v.reveal.snapCount : 0) + 1;
   return `<div class="intro-word">結果発表</div><span class="stake-badge intro-stake">×${stake}</span>`;
 }
 /* スナップを押した瞬間の朱印エフェクト：トグルが叩きつけられ、画面が小さく揺れる */
 function stampFx(el) {
+  SFX.play("stamp");
   if (el) {
     el.classList.remove("stamp-hit");
     void el.offsetWidth; // アニメーションを再生し直す
@@ -245,16 +321,17 @@ function handleState(v) {
   /* フェーズ遷移時の演出：タイムオーバー判定はサーバーのフラグ（自動補完があったか）で行う。
      提出数では判定しない（最後の提出は同フェーズの view に現れず、必ず誤判定するため） */
   if (prev && prev.phase !== v.phase) {
-    if (prev.phase === "lie" && v.phase === "vote" && v.lieTimedOut) fxCard(timeoutCardHTML(), 1100);
+    if (prev.phase === "lie" && v.phase === "vote" && v.lieTimedOut) fxCard(timeoutCardHTML(), 1100, "timeout");
     if (prev.phase === "vote" && v.phase === "reveal") {
       heldScores = prev.players.map(p => ({ name: p.name, score: p.score }));
       revealStage = 0;
-      if (v.voteTimedOut) fxCard(timeoutCardHTML(), 1100);
-      fxCard(revealIntroHTML(v), 1200);
+      if (v.voteTimedOut) fxCard(timeoutCardHTML(), 1100, "timeout");
+      fxCard(revealIntroHTML(v), 1200, "intro");
       whenFxEmpty(startRevealStages);
     }
-    if (v.phase === "lie" && (prev.phase === "lobby" || prev.phase === "reveal")) fxCard(questionIntroHTML(v), 1200);
-    if (prev.phase === "reveal" && v.phase !== "reveal") { heldScores = null; revealStage = 2; clearRevealTimers(); }
+    if (v.phase === "lie" && (prev.phase === "lobby" || prev.phase === "reveal")) fxCard(questionIntroHTML(v), 1200, "bottle");
+    if (prev.phase === "reveal" && v.phase !== "reveal") { heldScores = null; revealStage = 3; clearRevealTimers(); }
+    if (v.phase !== "final") finalFanfareDone = false;
   }
   const sk = structureKeyOf(v);
   if (!forceNextRender && sk === lastStructureKey) {
@@ -290,24 +367,41 @@ function updateDynamic() {
   const c = $("#lieCount");
   if (c && view) c.textContent = `送信 ${view.lieCount} / 3`;
 }
-/* 発表の段階表示：カードが終わったら選択肢を順に出し、最後にスコアを反映する */
+/* 発表の段階表示：問題公開→正解発表→選択発表→点数表示。
+   もったいぶって間を取り、タップで次の段階へ進める */
 function clearRevealTimers() { revealTimers.forEach(t => clearTimeout(t)); revealTimers = []; }
+function stageAfter(fn, ms) { revealTimers.push(setTimeout(fn, ms)); }
 function startRevealStages() {
   if (!view || view.phase !== "reveal" || revealStage !== 0) return;
-  revealStage = 1;
+  stageAfter(() => setRevealStage(1), 1500); // 問題公開：汚れのない全文をまず読ませる
+}
+function setRevealStage(n) {
+  if (!view || view.phase !== "reveal") return;
+  revealStage = n;
   const wrap = $(".reveal-wrap");
-  if (wrap) wrap.classList.add("go");
-  const rows = view.reveal ? view.reveal.options.length : 4;
-  revealTimers.push(setTimeout(applyRevealScores, 400 + rows * 300));
+  if (wrap) {
+    wrap.classList.toggle("ans", n >= 1);
+    wrap.classList.toggle("opts", n >= 2);
+    wrap.classList.toggle("scored", n >= 3);
+  }
+  if (n === 1) { SFX.play("good"); stageAfter(() => setRevealStage(2), 1600); }
+  else if (n === 2) { const rows = view.reveal ? view.reveal.options.length : 4; stageAfter(() => setRevealStage(3), 400 + rows * 550); }
+  else if (n === 3) applyRevealScores();
+}
+function advanceRevealStage() {
+  clearRevealTimers();
+  if (revealStage < 3) setRevealStage(revealStage + 1);
 }
 function applyRevealScores() {
   clearRevealTimers();
   if (!view || view.phase !== "reveal") return;
-  revealStage = 2;
+  revealStage = 3;
+  const myDelta = view.lastDeltas ? view.lastDeltas[view.you] : 0;
   heldScores = null;
   renderScores();
   const wrap = $(".reveal-wrap");
-  if (wrap) wrap.classList.add("go", "instant", "scored");
+  if (wrap) wrap.classList.add("ans", "opts", "scored");
+  if (myDelta > 0) SFX.play("scoreUp"); else if (myDelta < 0) SFX.play("bad");
 }
 /* 再描画しても入力中の嘘・フォーカス・スクロールを失わない */
 function renderWithPreserve() {
@@ -335,15 +429,34 @@ setInterval(() => {
   bar.classList.toggle("low", left <= 10000);
 }, 250);
 
+/* スコアの数字は前回表示からカウントアップ／ダウンさせる */
+let shownScores = null;
+function animatePt(i, from, to) {
+  const el = document.querySelector(`#scores .pt[data-i="${i}"]`);
+  if (!el || typeof requestAnimationFrame !== "function") return;
+  const t0 = performance.now(), dur = 650;
+  const step = (now) => {
+    if (!el.isConnected) return;
+    const k = Math.min(1, (now - t0) / dur);
+    el.textContent = Math.round(from + (to - from) * (1 - Math.pow(1 - k, 3)));
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
 function renderScores() {
-  if (!view) { $("#scores").innerHTML = ""; return; }
+  if (!view) { $("#scores").innerHTML = ""; shownScores = null; return; }
   const players = heldScores || view.players;
   const deltas = heldScores ? null : view.lastDeltas;
+  const targets = players.map(p => p.score);
+  const from = shownScores;
+  const canAnim = typeof requestAnimationFrame === "function";
   $("#scores").innerHTML = `<div class="log-title">航海日誌</div>` + players.map((p, i) => `
     <div class="log-line ${i === view.you ? "me" : ""}">
       <span>${esc(p.name)}</span>
-      <span><span class="pt">${p.score}</span> 点 <span class="delta">${deltas ? (deltas[i] > 0 ? '<span class="plus">+' + deltas[i] + "</span>" : deltas[i] < 0 ? '<span class="minus">' + deltas[i] + "</span>" : "±0") : ""}</span></span>
+      <span><span class="pt" data-i="${i}">${canAnim && from && from[i] != null ? from[i] : p.score}</span> 点 <span class="delta">${deltas ? (deltas[i] > 0 ? '<span class="plus">+' + deltas[i] + "</span>" : deltas[i] < 0 ? '<span class="minus">' + deltas[i] + "</span>" : "±0") : ""}</span></span>
     </div>`).join("");
+  shownScores = targets.slice();
+  if (canAnim && from) targets.forEach((t, i) => { if (from[i] != null && from[i] !== t) animatePt(i, from[i], t); });
 }
 /* ボトルレター：問題文は独立した手紙として提示する。
    文字は1文字ずつ span にし、隠れ文字は直接クリックで開けられるようにする。
@@ -385,7 +498,7 @@ function mountLetter() {
       const el = ev.target.closest(".h");
       if (!el || !view || !view.question) return;
       const pos = Number(el.dataset.pos);
-      if ((view.itemsLeft ?? 0) > 0 && view.question.hiddenPos.includes(pos)) send({ type: "openChar", pos });
+      if ((view.itemsLeft ?? 0) > 0 && view.question.hiddenPos.includes(pos)) { SFX.play("ink"); send({ type: "openChar", pos }); }
     });
   } else {
     syncLetter(slot);
@@ -431,6 +544,18 @@ function itemsDotsHTML() {
   return `<div class="items-row" id="itemsRow"><span class="items-label">文字あけ</span>${dots}</div>`;
 }
 function tiltFor(i) { return (((i * 37) % 5) - 2) * 0.6; }
+/* 最終画面の締め：紙片が舞う（紙の世界観の紙吹雪） */
+function confettiHTML() {
+  let s = "";
+  for (let i = 0; i < 16; i++) {
+    const left = ((i * 61) % 96) + 2;
+    const delay = ((i * 37) % 14) / 10;
+    const dur = 2.6 + ((i * 53) % 16) / 10;
+    const rot = 380 + ((i * 97) % 420);
+    s += `<i style="left:${left}%;--delay:${delay.toFixed(1)}s;--dur:${dur.toFixed(1)}s;--rot:${rot}deg"></i>`;
+  }
+  return `<div class="confetti" aria-hidden="true">${s}</div>`;
+}
 
 /* 嘘・投票フェーズの土台：レター置き場と操作パネルを用意し、レターは問題ごとに1回だけ構築する */
 function mountQuestionFrame() {
@@ -501,7 +626,7 @@ function render() {
       <span class="phase-tag">投票</span>
       <p><span class="stake-badge">×${(view.snapCount || 0) + 1}</span></p>
       <p>本物はどれ？</p>
-      ${view.options.map((o, i) => `<button class="opt ${voted && view.myVote === i ? "sel" : ""}" data-i="${i}" style="--rot:${(((i * 37) % 5) - 2) * 0.9}deg" ${o.mine || voted ? "disabled" : ""}>${esc(o.text)}${unitSuf()}${o.mine ? "（あなたの嘘）" : ""}</button>`).join("")}
+      ${view.options.map((o, i) => `<button class="opt ${voted && view.myVote === i ? "sel" : ""}" data-i="${i}" style="--rot:${(((i * 37) % 5) - 2) * 0.9}deg;--d:${(i * 0.09).toFixed(2)}s" ${o.mine || voted ? "disabled" : ""}>${esc(o.text)}${unitSuf()}${o.mine ? "（あなたの嘘）" : ""}</button>`).join("")}
       ${err}${itemsDotsHTML()}</div>`;
     panel.querySelectorAll(".opt").forEach(b => {
       b.onclick = () => {
@@ -518,7 +643,7 @@ function render() {
     const name = (o) => o.author === -1 ? "正解" : o.truth ? `正解（${esc(view.players[o.author].name)} の嘘）` : esc(view.players[o.author].name) + " の嘘";
     const pname = (i) => esc(view.players[i].name);
     const rSuf = view.freeText ? "" : r.unit;
-    const stageCls = revealStage === 0 ? "staged" : revealStage === 1 ? "staged go" : "staged go scored";
+    const stageCls = "staged" + (revealStage >= 1 ? " ans" : "") + (revealStage >= 2 ? " opts" : "") + (revealStage >= 3 ? " scored" : "");
     m.innerHTML = `<div class="reveal-wrap ${stageCls}">${revealLetterHTML()}
     <div class="paper" id="revealPaper" style="--tilt:${tiltFor(view.qIndex)}deg">
       <span class="phase-tag">発表</span>
@@ -529,22 +654,23 @@ function render() {
         <div class="snap-line"><span class="stake-badge">×${r.snapCount + 1}</span>${r.snappers.map(n => `<span class="snap-chip">${esc(n)}<span class="mini-stamp">賭</span></span>`).join("")}</div>
       </div>
       <div class="reveal-opts">
-      ${r.options.map((o, i) => `<div class="ropt ${o.truth ? "truth" : ""}" style="--d:${(i * 0.3).toFixed(1)}s">
+      ${r.options.map((o, i) => `<div class="ropt ${o.truth ? "truth" : ""}" style="--d:${(i * 0.55).toFixed(2)}s">
         <div class="ropt-left"><div class="ropt-text">${esc(o.text)}${rSuf}</div><div class="ropt-who">${name(o)}</div></div>
         <div class="ropt-right">${o.voters.length ? o.voters.map(p => `<span class="voter-chip">${pname(p)}</span>`).join("") : '<span class="voter-none">誰も選ばず</span>'}</div>
       </div>`).join("")}
       </div>
       ${view.isHost ? `<div class="row next-row"><button id="nextBtn">${view.qIndex + 1 >= view.totalQ ? "結果を見る" : "次の問題へ"}</button></div>` : ""}${err}</div></div>`;
     const b = $("#nextBtn"); if (b) b.onclick = () => send({ type: "next" });
-    // タップで段階表示を進める（カード表示中はそちらが優先）
+    // タップで段階表示を次の段階へ進める（カード表示中はそちらが優先）
     const rp = $("#revealPaper");
-    if (rp) rp.onclick = () => { if (!fxBusy && revealStage < 2) applyRevealScores(); };
+    if (rp) rp.onclick = () => { if (!fxBusy && revealStage < 3) advanceRevealStage(); };
     return;
   }
   if (view.phase === "final") {
     const top = view.ranking[0];
     const iWin = top && top.idx === view.you && (view.ranking.length < 2 || view.ranking[1].score < top.score);
-    m.innerHTML = `<div class="paper" style="--tilt:0.8deg">
+    if (!finalFanfareDone) { finalFanfareDone = true; SFX.play("fanfare"); }
+    m.innerHTML = `${confettiHTML()}<div class="paper" style="--tilt:0.8deg">
       <span class="phase-tag">試合結果</span>
       <div class="winner">${iWin ? "あなたの勝ち。島から帰れる。" : "勝者：" + esc(top.name)}</div>
       <div style="text-align:center">${iWin ? '<span class="stamp big">帰還</span>' : '<span class="hand">残された者は島にテントを張って、次のボトルを待つ。</span>'}</div>
@@ -559,5 +685,18 @@ function render() {
 document.addEventListener("DOMContentLoaded", () => {
   const ov = $("#fxOverlay");
   if (ov) ov.addEventListener("click", endFxCard);
+  // 音のオン/オフ（画面隅の小さなボタン。状態は SFX 側で保存される）
+  const sb = $("#sfxBtn");
+  if (sb) {
+    const sync = () => sb.classList.toggle("off", !SFX.enabled);
+    sync();
+    sb.addEventListener("click", () => { SFX.toggle(); sync(); if (SFX.enabled) SFX.play("click"); });
+  }
+  // ボタン全般のクリック音（選択肢は選択音、スナップは朱印音が別に鳴る）
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest ? e.target.closest("button") : null;
+    if (!b || b.disabled || b.id === "snapToggle" || b.id === "sfxBtn") return;
+    SFX.play(b.classList.contains("opt") ? "select" : "click");
+  });
 });
 renderEntry();
