@@ -85,17 +85,68 @@ function normalizeAnswer(input, q) {
   }
   return "s:" + t;
 }
-function answerKeys(q) {
-  const keys = [normalizeAnswer(q.answerText, q)];
-  if (q.reading) {
-    for (const r of String(q.reading).split(/[、・/／]/)) {
-      const k = normalizeAnswer(r, q);
-      if (!keys.includes(k)) keys.push(k);
-    }
+/* ---------- 答えの「単位・前置き」のブレ対策（改修第7弾、試作と同一ロジック） ----------
+   問題文が「何＋単位」で聞いているのに正解だけ単位込み（36センチメートル）、
+   問題文が「Xの何」で聞いているのに正解が「Xの〜」（文明の黄昏時）だと、
+   嘘と形式が揃わず見た目でバレたり、実質同じ嘘が不一致になったりする。
+   表示は displayAnswer で整形し、照合は coreKey（単位・前置きを落とした形）でも
+   同一視する。どちらも機械的に安全な場合だけ適用し、元のデータは保持する。 */
+function askedUnit(q) {
+  if (!q || !q.text) return "";
+  for (const u of UNIT_SUFFIXES) if (q.text.includes("何" + u)) return u;
+  return "";
+}
+function questionPrefix(q) {
+  if (!q || !q.text) return "";
+  const m = q.text.match(/([^\s、。・『』「」]{1,16})の何[」』]?(?=[とで？?]|でしょう)/);
+  return m ? m[1] + "の" : "";
+}
+function displayAnswer(q) {
+  let a = String(q.answerText ?? "");
+  const u = askedUnit(q) || (q.unit && a.endsWith(q.unit) ? q.unit : "");
+  if (u && a.length > u.length && a.endsWith(u)) a = a.slice(0, -u.length);
+  const p = questionPrefix(q);
+  if (p && a.length > p.length && a.startsWith(p)) a = a.slice(p.length);
+  return a;
+}
+function coreKey(text, q) {
+  let t = normalizeText(text);
+  if (!q) return t;
+  const units = new Set();
+  const au = askedUnit(q); if (au) units.add(au);
+  if (q.unit) units.add(q.unit);
+  for (const u of units) {
+    const nu = normalizeText(u);
+    if (nu && t.length > nu.length && t.endsWith(nu)) { t = t.slice(0, -nu.length); break; }
   }
+  const p = questionPrefix(q);
+  if (p) {
+    const np = normalizeText(p);
+    if (np && t.length > np.length && t.startsWith(np)) t = t.slice(np.length);
+  }
+  return t;
+}
+function coreAnswerKey(text, q) {
+  const core = coreKey(text, q);
+  if (!core) return null;
+  if (q && !isWord(q)) {
+    const num = Number(core);
+    if (Number.isFinite(num)) return "n:" + num;
+  }
+  return "s:" + core;
+}
+function answerKeys(q) {
+  const keys = [];
+  const add = (k) => { if (k && !keys.includes(k)) keys.push(k); };
+  const variants = [q.answerText];
+  if (q.reading) variants.push(...String(q.reading).split(/[、・/／]/));
+  for (const v of variants) { add(normalizeAnswer(v, q)); add(coreAnswerKey(v, q)); }
   return keys;
 }
-function isTruthText(text, q) { return answerKeys(q).includes(normalizeAnswer(text, q)); }
+function isTruthText(text, q) {
+  const keys = answerKeys(q);
+  return keys.includes(normalizeAnswer(text, q)) || keys.includes(coreAnswerKey(text, q));
+}
 
 /* ---------- 共通ユーティリティ（試作と同一ロジック） ---------- */
 const rnd = (a, b) => a + Math.random() * (b - a);
@@ -538,7 +589,7 @@ export class GameRoom {
         if (isWord(cur.q) || g.freeText) {
           // 自由記述（単語問題は常時、数値問題は自由記述オン時）：単位なしの文字列
           lieText = String(msg.value ?? "").trim();
-          if (!lieText) { this.sendTo(ws, { type: "error", message: "嘘が未入力" }); return; }
+          if (!lieText) { this.sendTo(ws, { type: "error", message: "選択肢が未入力" }); return; }
         } else {
           const v = Number(msg.value);
           if (!Number.isFinite(v) || v <= 0) { this.sendTo(ws, { type: "error", message: "正の数字で" }); return; }
@@ -549,7 +600,7 @@ export class GameRoom {
         if (!isTruthText(lieText, cur.q)) {
           const key = normalizeAnswer(lieText, cur.q);
           if (Object.values(cur.lies).some(t => normalizeAnswer(t, cur.q) === key)) {
-            this.sendTo(ws, { type: "error", message: "他の人の嘘と同内容" });
+            this.sendTo(ws, { type: "error", message: "他の人の選択肢と同内容" });
             return;
           }
         }
@@ -654,7 +705,7 @@ export class GameRoom {
     }
     cur.lieTimedOut = autoFilled > 0; // クライアントのタイムオーバー演出用
     // スナップフェーズは廃止：嘘が揃ったらそのまま選択肢を確定して投票へ
-    const opts = [{ text: cur.q.answerText, author: -1, truth: true }];
+    const opts = [{ text: displayAnswer(cur.q), author: -1, truth: true }];
     for (let p = 0; p < CONFIG.maxPlayers; p++) opts.push({ text: cur.lies[p], author: p, truth: isTruthText(cur.lies[p], cur.q) });
     cur.options = shuffle(opts);
     g.phase = "vote";
@@ -723,12 +774,15 @@ export class GameRoom {
       };
       view.myLie = cur.lies[idx] ?? null;
       view.lieCount = Object.keys(cur.lies).length;
-      view.mySnap = cur.snaps.includes(idx); // 自分のスナップは常時見える
+      // プレイヤー状態一覧用：誰が送信済みか／誰がWILDしたかを全員へ公開する（状態の公開のみ、得点計算には無関係）
+      view.submitted = g.players.map((p, i) => cur.lies[i] !== undefined);
+      view.snapFlags = g.players.map((p, i) => cur.snaps.includes(i));
+      view.mySnap = cur.snaps.includes(idx); // 自分のWILDは常時見える
+      // WILDは宣言した瞬間に全員へ公開する（嘘フェーズ中も伏せない）
+      view.snapCount = cur.snaps.length;
+      view.snappers = cur.snaps.map(p => g.players[p].name);
       if (g.phase === "vote") {
         view.lieTimedOut = !!cur.lieTimedOut;
-        // 他人のスナップは投票フェーズから公開（嘘フェーズ中は伏せる）
-        view.snapCount = cur.snaps.length;
-        view.snappers = cur.snaps.map(p => g.players[p].name);
         view.options = cur.options.map(o => ({ text: o.text, mine: o.author === idx }));
         view.myVote = cur.votes[idx] ?? null;
         view.voteCount = Object.keys(cur.votes).length; // クライアントのタイムオーバー判定用
@@ -737,7 +791,7 @@ export class GameRoom {
     if (g.phase === "reveal" && cur.result) {
       view.voteTimedOut = !!cur.voteTimedOut;
       view.reveal = {
-        text: cur.q.text, answerText: cur.q.answerText, unit: cur.q.unit,
+        text: cur.q.text, answerText: displayAnswer(cur.q), unit: cur.q.unit,
         snapCount: cur.snaps.length,
         snappers: cur.snaps.map(p => g.players[p].name),
         options: cur.options.map(o => ({

@@ -108,10 +108,11 @@ function renderEntry(errorMsg) {
   connecting = false;
   heldScores = null;
   document.body.classList.remove("qphase");
+  document.body.classList.add("at-entry");
   $("#scores").innerHTML = "";
   $("#main").innerHTML = `
     <div class="paper" style="--tilt:-0.6deg">
-    <img class="hero-img" src="assets/island.webp" alt="">
+    <div class="hero-scene"><img class="hero-img" src="assets/island.webp" alt=""><img class="hero-bottle" src="assets/bottle.webp" alt=""></div>
     <span class="phase-tag">漂流者への手紙</span>
     <p class="story">嵐で船を失った3人が流れ着いた無人島。浜辺に届くボトルの手紙には、虫食いの問題が書かれている。<br>
     <span class="hand">「一番点数の高い者が、島から帰れる」</span></p>
@@ -232,7 +233,36 @@ function revealIntroHTML(v) {
   const stake = (v.reveal ? v.reveal.snapCount : 0) + 1;
   return `<div class="intro-word">結果発表</div><span class="stake-badge intro-stake">×${stake}</span>`;
 }
-/* スナップを押した瞬間の朱印エフェクト：トグルが叩きつけられ、画面が小さく揺れる */
+/* ステーク表示「正解 +N点 ／ 不正解 −N点」：WILD数で数字の色・大きさ・揺れが段階的に増す。
+   誰がWILDしたかはプレイヤー状態一覧の印で分かるので、ここには宣言者名を出さない
+   （同じ情報は1か所だけ）。ステーク自体は選択肢作り・投票どちらのフェーズでも常設する */
+function stakeLineHTML(v) {
+  const w = v.snapCount || 0, n = w + 1;
+  return `<div class="stake-line wild-${w}" id="stakeLine" data-w="${w}">
+    <span class="stake-part">正解 <b class="stake-num">+${n}点</b></span><span class="stake-sep">／</span><span class="stake-part">不正解 <b class="stake-num">−${n}点</b></span>
+  </div>`;
+}
+/* ステーク表示をその場で最新化する。WILDが増えたら跳ねさせ、他人のWILDなら朱印音も鳴らす
+   （自分のWILDはトグルの stampFx で既に鳴っているので二重に鳴らさない） */
+function syncStake(v, prevCount) {
+  const line = $("#stakeLine");
+  if (!line) return;
+  const w = v.snapCount || 0, n = w + 1;
+  const shownW = Number(line.dataset.w || 0); // 楽観的更新で表示済みなら二重に演出しない
+  line.className = "stake-line wild-" + w;
+  line.dataset.w = w;
+  line.querySelectorAll(".stake-num").forEach((el, i) => { el.textContent = (i === 0 ? "+" : "−") + n + "点"; });
+  if (typeof prevCount === "number" && w > prevCount && w > shownW) {
+    line.classList.remove("bump");
+    void line.offsetWidth;
+    line.classList.add("bump");
+    const lastSnapper = (v.snappers || [])[v.snappers.length - 1];
+    const myNameNow = v.players && v.players[v.you] ? v.players[v.you].name : null;
+    if (lastSnapper !== myNameNow) SFX.play("stamp");
+  }
+}
+
+/* WILDを押した瞬間の朱印エフェクト：トグルが叩きつけられ、画面が小さく揺れる */
 function stampFx(el) {
   SFX.play("stamp");
   if (el) {
@@ -277,8 +307,9 @@ function canPatch(prev, v) {
   if (v.phase === "vote") return optionsSig(prev) === optionsSig(v);
   return false;
 }
-function patchInPlace(v) {
+function patchInPlace(prev, v) {
   if (v.phase === "lobby") {
+    renderScores(); // 参加者の増減はポイント欄にも反映する（#main は作り直さない）
     const lp = $("#lobbyPlayers");
     if (lp) lp.textContent = `参加者（${v.players.length} / 3）：${v.players.map(p => p.name).join("、")}`;
     const ss = $("#settingsSummary");
@@ -299,8 +330,10 @@ function patchInPlace(v) {
     updateDynamic();
     const st = $("#snapToggle");
     if (st) st.classList.toggle("on", !!v.mySnap);
+    syncStake(v, prev ? prev.snapCount : undefined); // 誰かのWILDを即座に反映する
   }
   if (v.phase === "vote") {
+    syncStake(v, prev ? prev.snapCount : undefined);
     document.querySelectorAll("#panel .opt").forEach(b => {
       const i = Number(b.dataset.i);
       b.classList.toggle("sel", v.myVote === i);
@@ -341,13 +374,14 @@ function handleState(v) {
     return;
   }
   if (!forceNextRender && canPatch(prev, v)) {
-    patchInPlace(v);
+    patchInPlace(prev, v);
     lastStructureKey = sk;
     lastLetterKey = letterKeyOf(v);
     return;
   }
   forceNextRender = false;
   renderWithPreserve();
+  syncStake(v, prev ? prev.snapCount : undefined); // 全体描画の経路でもWILD増加の演出を出す
   lastStructureKey = structureKeyOf(view);
   lastLetterKey = letterKeyOf(view);
 }
@@ -362,10 +396,12 @@ function updateItemsDots() {
   if (!row || !view) return;
   const left = view.itemsLeft ?? 0;
   row.querySelectorAll(".dot").forEach((d, i) => d.classList.toggle("on", i < left));
+  const num = $("#itemsLeftNum");
+  if (num) num.textContent = left;
+  row.classList.toggle("empty", left <= 0);
 }
 function updateDynamic() {
-  const c = $("#lieCount");
-  if (c && view) c.textContent = `送信 ${view.lieCount} / 3`;
+  syncStatusList(view); // 送信・WILDの状態変化をプレイヤー一覧へその場で反映する
 }
 /* 発表の段階表示：問題公開→正解発表→選択発表→点数表示。
    もったいぶって間を取り、タップで次の段階へ進める */
@@ -417,17 +453,66 @@ function renderWithPreserve() {
   }
   window.scrollTo(0, sy);
 }
-/* 制限時間：画面上部のバーに大きな秒数＋太いバー。250msごとにこの要素だけを更新する */
+/* 制限時間：選択肢作り欄の上のバーに大きな秒数＋太いバー。250msごとにこの要素だけを更新する。
+   バーはフェーズごとにデッキ／投票シーンの中へ描かれるので、その都度DOMから探す */
 setInterval(() => {
   const bar = $("#timerbar"), t = $("#timerText"), f = $("#timerFill");
   if (!bar) return;
-  if (!view || !view.phaseEndsAt) { bar.hidden = true; return; }
-  bar.hidden = false;
-  const left = Math.max(0, view.phaseEndsAt - Date.now());
-  if (t) t.textContent = Math.ceil(left / 1000);
-  if (f) f.style.width = (phaseDurationMs ? Math.max(0, Math.min(100, left / phaseDurationMs * 100)) : 0) + "%";
-  bar.classList.toggle("low", left <= 10000);
+  if (!view || !view.phaseEndsAt) { bar.hidden = true; }
+  else {
+    bar.hidden = false;
+    const left = Math.max(0, view.phaseEndsAt - Date.now());
+    if (t) t.textContent = Math.ceil(left / 1000);
+    if (f) f.style.width = (phaseDurationMs ? Math.max(0, Math.min(100, left / phaseDurationMs * 100)) : 0) + "%";
+    bar.classList.toggle("low", left <= 10000);
+  }
 }, 250);
+function timerHTML() {
+  return `<div id="timerbar" hidden><div class="timer-num"><span id="timerText"></span><small>秒</small></div><div class="tbar big"><div class="tbar-fill" id="timerFill"></div></div></div>`;
+}
+
+/* ---------- プレイヤー状態一覧（選択肢作り画面） ----------
+   各プレイヤーの行に「送信」と「WILD」の小さな朱印を置き、状態が起きた瞬間に
+   スタンプがバンッと付く。スコアの帰還レースとは役割を分ける（レース＝点数、一覧＝今の問題の状態）。
+   変化の検出は前回同期した状態との差分で行い、全体再描画の経路でもアニメーションが付くようにする */
+let statusPrev = null; // {q, sub:[], snp:[]}
+function statusFlags(v) {
+  const sub = v.submitted || v.players.map((p, i) => (i === v.you ? v.myLie != null : false));
+  const snp = v.snapFlags || v.players.map(p => (v.snappers || []).includes(p.name));
+  return { sub, snp };
+}
+function statusListHTML(v) {
+  const { sub, snp } = statusFlags(v);
+  return `<div class="status-list" id="statusList">` + v.players.map((p, i) => `
+    <div class="p-row ${sub[i] ? "done" : ""} ${i === v.you ? "me" : ""}" data-i="${i}">
+      <span class="p-name">${esc(p.name)}</span>
+      <span class="p-stamps"><span class="p-stamp done-stamp ${sub[i] ? "on" : ""}">送信</span><span class="p-stamp wild-stamp ${snp[i] ? "on" : ""}">WILD</span></span>
+    </div>`).join("") + `</div>`;
+}
+function syncStatusList(v) {
+  const list = $("#statusList");
+  if (!list || !v || v.phase !== "lie") return;
+  const { sub, snp } = statusFlags(v);
+  const prev = statusPrev && statusPrev.q === v.qIndex ? statusPrev : null;
+  list.querySelectorAll(".p-row").forEach(row => {
+    const i = Number(row.dataset.i);
+    const dEl = row.querySelector(".done-stamp"), wEl = row.querySelector(".wild-stamp");
+    if (dEl) {
+      if (sub[i] && !dEl.classList.contains("on")) {
+        dEl.classList.add("on");
+        row.classList.add("done");
+        if (prev && !prev.sub[i]) { dEl.classList.add("just"); if (i !== v.you) SFX.play("stamp"); }
+      } else if (!sub[i] && dEl.classList.contains("on")) { dEl.classList.remove("on"); row.classList.remove("done"); }
+    }
+    if (wEl) {
+      if (snp[i] && !wEl.classList.contains("on")) {
+        wEl.classList.add("on");
+        if (prev && !prev.snp[i]) wEl.classList.add("just"); // 音は syncStake 側で鳴る
+      } else if (!snp[i] && wEl.classList.contains("on")) wEl.classList.remove("on");
+    }
+  });
+  statusPrev = { q: v.qIndex, sub: sub.slice(), snp: snp.slice() };
+}
 
 /* スコアの数字は前回表示からカウントアップ／ダウンさせる */
 let shownScores = null;
@@ -443,19 +528,43 @@ function animatePt(i, from, to) {
   };
   requestAnimationFrame(step);
 }
+// 帰還レースの絵：帆船（プレイヤー）／島（スタート）／灯台（ゴール）。絵文字は使わず SVG で作る
+const BOAT_SVG = `<svg class="boat-svg" viewBox="0 0 64 46" aria-hidden="true"><path class="sail-main" d="M34 5 L34 27 L53 27 Z"/><path class="sail-jib" d="M29 11 L29 27 L14 27 Z"/><rect x="31" y="3" width="2.4" height="26" fill="#22303a"/><path class="flag" d="M33.5 3.5 L45 6.5 L33.5 9.5 Z"/><path d="M7 31 L57 31 L50.5 41 L13.5 41 Z" fill="#22303a"/></svg>`;
+const ISLAND_SVG = `<svg viewBox="0 0 60 64" aria-hidden="true"><path d="M4 55 Q30 45 56 55 Q30 61 4 55 Z" fill="#e3d3a4"/><path d="M31 48 Q29 34 24 25" fill="none" stroke="#175263" stroke-width="3.4" stroke-linecap="round"/><path d="M24 25 Q14 16 6 19 M24 25 Q22 12 14 8 M24 25 Q30 12 40 11 M24 25 Q36 20 44 24" fill="none" stroke="#175263" stroke-width="3.4" stroke-linecap="round"/><circle cx="28" cy="29" r="2.8" fill="#22303a"/></svg>`;
+const LIGHTHOUSE_SVG = `<svg viewBox="0 0 48 64" aria-hidden="true"><path d="M30 15 L47 9 L47 25 Z" fill="#f2e7c9" opacity=".35"/><path d="M15 58 L20.5 24 L27.5 24 L33 58 Z" fill="#f2e7c9"/><path d="M18.6 37 L29.4 37 L30.8 45 L17.2 45 Z" fill="#b23a1e"/><rect x="19.5" y="15" width="9" height="9" fill="#22303a"/><rect x="17" y="12" width="14" height="3.4" fill="#b23a1e"/><path d="M5 58 Q24 51 43 58 L43 63 L5 63 Z" fill="#22303a"/></svg>`;
+
+let prevRacePos = null; // 船の前回位置（%）。再描画時もここから滑らせることでアニメーションを切らない
 function renderScores() {
-  if (!view) { $("#scores").innerHTML = ""; shownScores = null; return; }
+  if (!view) { $("#scores").innerHTML = ""; shownScores = null; prevRacePos = null; return; }
   const players = heldScores || view.players;
   const deltas = heldScores ? null : view.lastDeltas;
   const targets = players.map(p => p.score);
   const from = shownScores;
   const canAnim = typeof requestAnimationFrame === "function";
-  $("#scores").innerHTML = `<div class="log-title">航海日誌</div>` + players.map((p, i) => `
-    <div class="log-line ${i === view.you ? "me" : ""}">
-      <span>${esc(p.name)}</span>
-      <span><span class="pt" data-i="${i}">${canAnim && from && from[i] != null ? from[i] : p.score}</span> 点 <span class="delta">${deltas ? (deltas[i] > 0 ? '<span class="plus">+' + deltas[i] + "</span>" : deltas[i] < 0 ? '<span class="minus">' + deltas[i] + "</span>" : "±0") : ""}</span></span>
-    </div>`).join("");
+  // 点数→位置の換算（相対方式）：最低点=7%・最高点=90%。同点なら全船スタートに集合し、
+  // マイナス点でもスタートより後ろには行かない。首位が位置で一目瞭然になる
+  const mn = Math.min(...targets);
+  const mx = Math.max(...targets);
+  const posOf = (s) => (mx === mn ? 7 : 7 + ((s - mn) / (mx - mn)) * 83);
+  const hasLead = targets.some((t) => t < mx);
+  const isFinal = view.phase === "final";
+  const topUnique = targets.filter((t) => t === mx).length === 1;
+  // 最終結果では勝者の船だけゴール（93%）に寄せる
+  const pos = players.map((p, i) => (isFinal && topUnique && targets[i] === mx ? 93 : posOf(targets[i])));
+  const winFx = isFinal && topUnique; // 最終結果の勝利演出（灯台の光＋波紋）は単独首位のときだけ
+  $("#scores").innerHTML = `<div class="race${winFx ? " final-win" : ""}">${winFx ? '<div class="beam" aria-hidden="true"></div>' : ""}<div class="race-mark start">${ISLAND_SVG}</div><div class="race-mark goal">${LIGHTHOUSE_SVG}</div><div class="race-lanes">` + players.map((p, i) => `
+      <div class="lane">
+        <div class="boat ${i === view.you ? "me" : ""} ${hasLead && targets[i] === mx ? "lead" : ""} ${isFinal && topUnique && targets[i] === mx ? "goal lit" : ""} ${pos[i] > 55 ? "flip" : ""}" data-i="${i}" data-pos="${pos[i]}" style="left:${prevRacePos && prevRacePos[i] != null ? prevRacePos[i] : pos[i]}%">
+          <span class="boat-bob">${BOAT_SVG}</span>${isFinal && topUnique && targets[i] === mx ? '<span class="ripples" aria-hidden="true"><i></i><i></i><i></i></span>' : ""}
+          <span class="boat-tag"><span class="b-name">${esc(p.name)}</span><span class="b-score"><span class="pt" data-i="${i}">${canAnim && from && from[i] != null ? from[i] : p.score}</span><span class="unit">点</span></span><span class="delta">${deltas ? (deltas[i] > 0 ? '<span class="plus">+' + deltas[i] + "</span>" : deltas[i] < 0 ? '<span class="minus">' + deltas[i] + "</span>" : "") : ""}</span>${isFinal && topUnique && targets[i] === mx ? '<span class="mini-stamp">帰還</span>' : ""}</span>
+        </div>
+      </div>`).join("") + `</div></div>`;
   shownScores = targets.slice();
+  const newPos = pos.slice();
+  if (canAnim && prevRacePos) requestAnimationFrame(() => {
+    document.querySelectorAll("#scores .boat").forEach((b) => { b.style.left = b.dataset.pos + "%"; });
+  });
+  prevRacePos = newPos;
   if (canAnim && from) targets.forEach((t, i) => { if (from[i] != null && from[i] !== t) animatePt(i, from[i], t); });
 }
 /* ボトルレター：問題文は独立した手紙として提示する。
@@ -473,16 +582,24 @@ function letterHTML() {
     return `<span data-i="${i}">${esc(ch)}</span>`;
   }).join("");
   return `<div class="letter-wrap">
-    <div class="letter damage-${q.damage}" style="--tilt:${tiltFor(view.qIndex)}deg">
+    <div class="letter damage-${q.damage}${(view.itemPerQuestion ?? 0) > 0 ? " with-tag" : ""}" style="--tilt:${tiltFor(view.qIndex)}deg">
       <div class="letter-inner">
         <div class="qhead">第 ${view.qIndex + 1} 問 / ${view.totalQ}<span class="diff">${q.diff}</span>
         <span class="dmg">損傷：${q.damageLabel}</span>
         <span class="note">隠し ${Math.round(q.rate * 100)}%</span></div>
         <div class="qtext${(view.itemsLeft ?? 0) <= 0 ? " noitems" : ""}">${body}</div>
       </div>
+      ${itemsTagHTML()}
       <div class="stains stain-${q.damage}"></div>
     </div>
   </div>`;
+}
+/* 文字修復の残り表示はレター右上に貼った紙タグとして出す（問題文の右上）。
+   選択肢作りフェーズの間だけ見せ、投票では隠す（出し入れは syncLetter 側でも同期する） */
+function itemsTagHTML() {
+  const row = itemsDotsHTML();
+  if (!row) return "";
+  return `<div class="items-tag${view.phase !== "lie" ? " off" : ""}" id="itemsTag">${row}</div>`;
 }
 /* 問題レターはその問題の間は作り直さない：初回だけ #letterSlot に構築し、
    以降は開けた文字だけを差分で書き換える（他人の送信でチラつかせない） */
@@ -497,6 +614,7 @@ function mountLetter() {
     if (qt) qt.addEventListener("click", (ev) => {
       const el = ev.target.closest(".h");
       if (!el || !view || !view.question) return;
+      if (view.phase !== "lie") return; // 文字修復は選択肢作り画面だけ（投票では開けない）
       const pos = Number(el.dataset.pos);
       if ((view.itemsLeft ?? 0) > 0 && view.question.hiddenPos.includes(pos)) { SFX.play("ink"); send({ type: "openChar", pos }); }
     });
@@ -520,7 +638,12 @@ function syncLetter(slot) {
     }
   });
   const qt = slot.querySelector(".qtext");
-  if (qt) qt.classList.toggle("noitems", (view.itemsLeft ?? 0) <= 0);
+  if (qt) {
+    qt.classList.toggle("noitems", (view.itemsLeft ?? 0) <= 0);
+    qt.classList.toggle("novote", view.phase !== "lie"); // 投票フェーズでは■を押せない見た目にする
+  }
+  const tag = slot.querySelector("#itemsTag");
+  if (tag) tag.classList.toggle("off", view.phase !== "lie"); // 文字修復タグは選択肢作り画面だけ
 }
 /* 発表用レター：損傷が晴れて全文が出る */
 function revealLetterHTML() {
@@ -534,43 +657,57 @@ function revealLetterHTML() {
     </div>
   </div>`;
 }
-/* 文字あけの残りは小さなドットで示す（開ける操作は ■ の直接クリック） */
+/* 文字修復の残り：ラベル＋大きめのドット＋「あとN」の数字で一目で分かるようにする
+   （レター右上の紙タグの中身として出す。開ける操作は ■ の直接クリック。
+    使い切ったら行ごと薄くして無効を伝える） */
 function itemsDotsHTML() {
   const total = view.itemPerQuestion ?? 0;
   if (total <= 0) return "";
   const left = view.itemsLeft ?? 0;
   let dots = "";
   for (let i = 0; i < total; i++) dots += `<span class="dot ${i < left ? "on" : ""}"></span>`;
-  return `<div class="items-row" id="itemsRow"><span class="items-label">文字あけ</span>${dots}</div>`;
+  return `<div class="items-row ${left <= 0 ? "empty" : ""}" id="itemsRow"><span class="items-label">文字修復</span><span class="items-dots">${dots}</span><span class="items-count">あと<b id="itemsLeftNum">${left}</b></span></div>`;
 }
 function tiltFor(i) { return (((i * 37) % 5) - 2) * 0.6; }
-/* 最終画面の締め：紙片が舞う（紙の世界観の紙吹雪） */
-function confettiHTML() {
-  let s = "";
-  for (let i = 0; i < 16; i++) {
-    const left = ((i * 61) % 96) + 2;
-    const delay = ((i * 37) % 14) / 10;
-    const dur = 2.6 + ((i * 53) % 16) / 10;
-    const rot = 380 + ((i * 97) % 420);
-    s += `<i style="left:${left}%;--delay:${delay.toFixed(1)}s;--dur:${dur.toFixed(1)}s;--rot:${rot}deg"></i>`;
-  }
-  return `<div class="confetti" aria-hidden="true">${s}</div>`;
-}
 
-/* 嘘・投票フェーズの土台：レター置き場と操作パネルを用意し、レターは問題ごとに1回だけ構築する */
+/* 嘘・投票フェーズの土台：レター置き場と操作パネルを用意し、
+   レターは問題ごとに1回だけ構築する（制限時間バー・ステークは各フェーズのパネル側に置く） */
 function mountQuestionFrame() {
   const m = $("#main");
   if (!$("#letterSlot")) { m.innerHTML = `<div id="letterSlot"></div><div id="panel"></div>`; letterMountQ = -1; }
   mountLetter();
   return $("#panel");
 }
+/* WILDトグル（入力欄の左）：押した瞬間に見た目とステーク表示と自分の状態行を先に更新し、
+   サーバー状態が届いたら syncStake / syncStatusList で最終同期する */
+function bindSnapToggle(done) {
+  const t = $("#snapToggle");
+  if (!t || done) return;
+  t.onclick = (ev) => {
+    const on = !view.mySnap;
+    const btn = ev.currentTarget;
+    btn.classList.toggle("on", on); // 先に目で見て分かるようにする
+    if (on) stampFx(btn);
+    // ステーク表示もサーバー往復を待たず即座に段階を上げる（最終的にはサーバー状態で同期される）
+    const myNameNow = view.players[view.you].name;
+    const snappers = (view.snappers || []).filter(nm => nm !== myNameNow);
+    if (on) snappers.push(myNameNow);
+    syncStake({ snapCount: snappers.length, snappers, players: view.players, you: view.you }, view.snapCount || 0);
+    // 自分の状態行の WILD 印も即座に付ける
+    const wEl = document.querySelector(`#statusList .p-row[data-i="${view.you}"] .wild-stamp`);
+    if (wEl) { wEl.classList.toggle("on", on); if (on) wEl.classList.add("just"); }
+    if (statusPrev) statusPrev.snp[view.you] = on;
+    send({ type: "snap", on });
+  };
+}
 function settingsSummary() {
-  return `見える文字量「${esc(view.setting)}」／自由記述 ${view.freeText ? "オン" : "オフ"}／問題数 ${view.totalQ}問／難易度 ${esc(view.mix)}／文字あけ 1問${view.itemPerQuestion}回`;
+  return `見える文字量「${esc(view.setting)}」／自由記述 ${view.freeText ? "オン" : "オフ"}／問題数 ${view.totalQ}問／難易度 ${esc(view.mix)}／文字修復 1問${view.itemPerQuestion}回`;
 }
 function render() {
   renderScores();
   const m = $("#main");
   if (!view) return;
+  document.body.classList.remove("at-entry");
   document.body.classList.toggle("qphase", ["lie", "vote"].includes(view.phase));
   const err = lastError ? `<div class="err">${esc(lastError)}</div>` : "";
   if (view.phase === "lobby") {
@@ -584,7 +721,7 @@ function render() {
       <label>自由記述：<select id="setFree"><option value="on" ${view.freeText ? "selected" : ""}>オン</option><option value="off" ${!view.freeText ? "selected" : ""}>オフ</option></select></label></div>
       <div class="row"><label>問題数：${sel("setTotalQ", view.totalQ, [4, 8, 12])}</label>
       <label>難易度：${sel("setMix", view.mix, ["やさしい", "ふつう", "難しい"])}</label>
-      <label>文字あけ（1問）：${sel("setItem", view.itemPerQuestion, [0, 1, 2, 3, 5])}</label></div>
+      <label>文字修復（1問）：${sel("setItem", view.itemPerQuestion, [0, 1, 2, 3, 5])}</label></div>
       <div class="row"><button id="startBtn" ${view.players.length !== 3 ? "disabled" : ""}>ボトルを開ける</button></div>`
         : `<p class="note" id="settingsSummary">対戦設定：${settingsSummary()}</p>`}<div class="err" id="lobbyErr">${esc(lastError)}</div></div>`;
     if (view.isHost) {
@@ -599,35 +736,31 @@ function render() {
     const word = view.question.answerType === "word";
     const freeInput = word || view.freeText;
     const panel = mountQuestionFrame();
-    panel.innerHTML = `<div class="paper" style="--tilt:${tiltFor(view.qIndex)}deg">
-      <span class="phase-tag">嘘作り</span>
-      <p class="note"><span id="lieCount">送信 ${view.lieCount} / 3</span></p>
-      <div class="row">${freeInput
-        ? `<input type="text" id="lieInput" placeholder="嘘" ${done ? "disabled" : ""}>`
-        : `<input type="number" id="lieInput" placeholder="嘘の数字" ${done ? "disabled" : ""}><span>${view.question.unit}</span>`}
-      <button id="lieBtn" ${done ? "disabled" : ""}>${done ? "送信済み" : "嘘を送信"}</button></div>
-      <div class="row"><button id="snapToggle" class="snap-toggle ${view.mySnap ? "on" : ""}" ${done ? "disabled" : ""} aria-label="スナップ">賭</button></div>
-      ${done ? `<p class="note">あなたの嘘：${esc(view.myLie)}${unitSuf()}</p>` : ""}${err}${itemsDotsHTML()}</div>`;
+    panel.innerHTML = `<div class="deck">
+      <div class="deck-status stake-sea">${timerHTML()}<div class="deck-stake">${stakeLineHTML(view)}</div></div>
+      ${statusListHTML(view)}
+      <div class="row deck-row">
+      <button id="snapToggle" class="snap-toggle ${view.mySnap ? "on" : ""}" ${done ? "disabled" : ""} aria-label="WILD">WILD</button>
+      ${freeInput
+        ? `<input type="text" id="lieInput" placeholder="選択肢" ${done ? "disabled" : ""}>`
+        : `<input type="number" id="lieInput" placeholder="選択肢の数字" ${done ? "disabled" : ""}><span style="color:var(--paper)">${view.question.unit}</span>`}
+      <button id="lieBtn" ${done ? "disabled" : ""}>${done ? "送信済み" : "選択肢を送信"}</button></div>
+      ${done ? `<p class="note">あなたの選択肢：${esc(view.myLie)}${unitSuf()}</p>` : ""}${err}</div>`;
+    bindSnapToggle(done);
+    syncStatusList(view);
     if (!done) {
       $("#lieBtn").onclick = () => send({ type: "lie", value: $("#lieInput").value, snap: !!view.mySnap });
-      $("#snapToggle").onclick = (ev) => {
-        const on = !view.mySnap;
-        ev.currentTarget.classList.toggle("on", on); // 先に目で見て分かるようにする
-        if (on) stampFx(ev.currentTarget);
-        send({ type: "snap", on });
-      };
     }
     return;
   }
   if (view.phase === "vote") {
     const panel = mountQuestionFrame();
     const voted = view.myVote !== null && view.myVote !== undefined;
-    panel.innerHTML = `<div class="paper" style="--tilt:${tiltFor(view.qIndex)}deg">
+    panel.innerHTML = `<div class="vote-scene">
+      <div class="vote-status stake-sea">${timerHTML()}<div class="vote-stake">${stakeLineHTML(view)}</div></div>
       <span class="phase-tag">投票</span>
-      <p><span class="stake-badge">×${(view.snapCount || 0) + 1}</span></p>
-      <p>本物はどれ？</p>
-      ${view.options.map((o, i) => `<button class="opt ${voted && view.myVote === i ? "sel" : ""}" data-i="${i}" style="--rot:${(((i * 37) % 5) - 2) * 0.9}deg;--d:${(i * 0.09).toFixed(2)}s" ${o.mine || voted ? "disabled" : ""}>${esc(o.text)}${unitSuf()}${o.mine ? "（あなたの嘘）" : ""}</button>`).join("")}
-      ${err}${itemsDotsHTML()}</div>`;
+      <div class="opts-grid">${view.options.map((o, i) => `<button class="opt ${voted && view.myVote === i ? "sel" : ""}" data-i="${i}" style="--d:${(i * 0.09).toFixed(2)}s" ${o.mine || voted ? "disabled" : ""}>${esc(o.text)}${unitSuf()}${o.mine ? "（あなたの選択肢）" : ""}</button>`).join("")}</div>
+      ${err}</div>`;
     panel.querySelectorAll(".opt").forEach(b => {
       b.onclick = () => {
         send({ type: "vote", option: Number(b.dataset.i) });
@@ -640,7 +773,7 @@ function render() {
   if (view.phase === "reveal") {
     const r = view.reveal;
     const truthCount = r.options.filter(o => o.truth).length;
-    const name = (o) => o.author === -1 ? "正解" : o.truth ? `正解（${esc(view.players[o.author].name)} の嘘）` : esc(view.players[o.author].name) + " の嘘";
+    const name = (o) => o.author === -1 ? "正解" : o.truth ? `正解（${esc(view.players[o.author].name)} の選択肢）` : esc(view.players[o.author].name) + " の選択肢";
     const pname = (i) => esc(view.players[i].name);
     const rSuf = view.freeText ? "" : r.unit;
     const stageCls = "staged" + (revealStage >= 1 ? " ans" : "") + (revealStage >= 2 ? " opts" : "") + (revealStage >= 3 ? " scored" : "");
@@ -651,7 +784,7 @@ function render() {
         <span class="stamp seikai">正解</span>
         <div class="reveal-ans">${esc(r.answerText)}${rSuf}</div>
         ${truthCount > 1 ? `<div class="hand">正解が${truthCount}つあった</div>` : ""}
-        <div class="snap-line"><span class="stake-badge">×${r.snapCount + 1}</span>${r.snappers.map(n => `<span class="snap-chip">${esc(n)}<span class="mini-stamp">賭</span></span>`).join("")}</div>
+        <div class="snap-line"><span class="stake-badge">×${r.snapCount + 1}</span>${r.snappers.map(n => `<span class="snap-chip">${esc(n)}<span class="mini-stamp">WILD</span></span>`).join("")}</div>
       </div>
       <div class="reveal-opts">
       ${r.options.map((o, i) => `<div class="ropt ${o.truth ? "truth" : ""}" style="--d:${(i * 0.55).toFixed(2)}s">
@@ -668,13 +801,21 @@ function render() {
   }
   if (view.phase === "final") {
     const top = view.ranking[0];
-    const iWin = top && top.idx === view.you && (view.ranking.length < 2 || view.ranking[1].score < top.score);
-    if (!finalFanfareDone) { finalFanfareDone = true; SFX.play("fanfare"); }
-    m.innerHTML = `${confettiHTML()}<div class="paper" style="--tilt:0.8deg">
+    const soleWin = top && (view.ranking.length < 2 || view.ranking[1].score < top.score); // 単独首位がいるか
+    const iWin = soleWin && top.idx === view.you;
+    if (!finalFanfareDone) {
+      finalFanfareDone = true;
+      SFX.play("fanfare");
+      if (soleWin) setTimeout(() => SFX.play("stamp"), 1150); // 船がドックした頃に「帰還」の大スタンプが落ちる音
+    }
+    const pod = (p, rank, cls) => p ? `<div class="pod ${cls}"><div class="pod-rank">${rank}位</div><div class="pod-name">${esc(p.name)}</div><div class="pod-score">${p.score}<span class="unit">点</span></div></div>` : "";
+    m.innerHTML = `<div class="paper" style="--tilt:0.8deg">
       <span class="phase-tag">試合結果</span>
-      <div class="winner">${iWin ? "あなたの勝ち。島から帰れる。" : "勝者：" + esc(top.name)}</div>
-      <div style="text-align:center">${iWin ? '<span class="stamp big">帰還</span>' : '<span class="hand">残された者は島にテントを張って、次のボトルを待つ。</span>'}</div>
-      <table style="margin-top:14px">${view.ranking.map((p, i) => `<tr><td>${i + 1} 位</td><td>${esc(p.name)}</td><td>${p.score} 点</td></tr>`).join("")}</table>
+      <div class="verdict ${iWin ? "win" : "lose"}">${iWin ? "脱出成功！" : "脱出失敗…"}</div>
+      <div class="podium">
+        <div class="pod-1">${pod(view.ranking[0], 1, "first")}${soleWin ? '<span class="stamp big podium-stamp slam">帰還</span>' : ""}</div>
+        <div class="pod-rest">${pod(view.ranking[1], 2, "rest")}${pod(view.ranking[2], 3, "rest")}</div>
+      </div>
       ${view.isHost ? `<div class="row"><button id="restartBtn">もう一試合</button></div>` : ""}${err}
       <p class="note">問題出典：Quiz Works（quiz-works.com）／ Wikidata</p></div>`;
     const b = $("#restartBtn"); if (b) b.onclick = () => send({ type: "restart" });
